@@ -1,0 +1,10 @@
+# Regenerated daily by _workflow/collect_brief.py
+state/**/brief-*.md
+
+# Never commit credentials
+*.env
+.env
+.env.*
+
+__pycache__/
+.pytest_cache/

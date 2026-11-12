@@ -1,0 +1,155 @@
+# Per-project facts the daily-workflow skills and collect_brief.py read.
+# Paths use forward slashes so YAML needs no escaping on Windows.
+# This file holds routing facts, not secrets. Credentials stay in the gitignored
+# llm-wiki tools/*/.env files and are never copied here.
+#
+# Staleness rule (see knowledge-routing.md): when live evidence (Odoo, git, gh,
+# the file system) contradicts a value here, flag it and propose the fix.
+
+version: 1
+
+owner:
+  github: caoh29
+  # Commits by any of these emails count as Camilo's.
+  git_emails:
+    - cronox20@hotmail.com
+    - cronox20@gmail.com
+  # The Odoo user is resolved at runtime from the API session (res.users of uid),
+  # never hardcoded.
+
+workspace_root: C:/Users/crono/GIT/appxcale
+# collect_brief.py: env LLM_WIKI wins, then this path.
+wiki_root_default: C:/Users/crono/GIT/appxcale/llm-wiki
+prompts_root: C:/Users/crono/GIT/appxcale/opencode-prompts
+# appXcale board card where llm-wiki tools/odoo-api/daily.py logs the daily standup time.
+standup_card: 1516
+
+# Stages collect_brief.py groups cards by, in board order. Matched case-insensitively
+# ("In review" on Reck'N, "In Review" elsewhere).
+stages:
+  - Intake
+  - Backlog
+  - To do
+  - Current Sprint
+  - In Progress
+  - In Review
+# Unassigned cards in these stages are listed too (work nobody has picked up).
+unassigned_stages:
+  - Intake
+  - Current Sprint
+# Never listed.
+closed_stages:
+  - Done
+  - Canceled
+  - Cancelled
+  - Archive
+  - Archived
+
+projects:
+  reckn:
+    odoo_project_id: 2
+    odoo_project_name: "Reck'N"
+    branch_prefix: RECKN
+    deploy_skill: skills/deploy-reckn
+    wiki_client_dir: wiki/clients/reck-n
+    fathom_accounts: [appxcale, camilo]
+    repos:
+      - name: reckn-backend
+        path: C:/Users/crono/GIT/appxcale/reckn-backend
+        integration_branch: dev
+        pr_target: dev
+        kind: backend
+        stack: Django 3.2, DRF, Celery/RabbitMQ, Redis, Postgres, Python 3.10
+        guidance_files: [CLAUDE.md, openspec/config.yaml]
+      - name: dashboard
+        path: C:/Users/crono/GIT/appxcale/dashboard
+        integration_branch: dev
+        pr_target: dev
+        kind: web
+        stack: React 17, CRA, React Router 5, axios, react-bootstrap (static S3 + CloudFront)
+        guidance_files: [openspec/config.yaml]
+      - name: reckn-host-app
+        path: C:/Users/crono/GIT/appxcale/reckn-host-app
+        integration_branch: dev
+        pr_target: dev
+        kind: mobile
+        stack: Expo 55, React 19.2, TypeScript (EAS)
+        guidance_files: [.agents/skills/enforce-project-structure]
+      - name: customer-expo
+        path: C:/Users/crono/GIT/appxcale/customer-expo
+        integration_branch: dev
+        pr_target: dev
+        kind: mobile
+        stack: Expo 55, RN 0.83, expo-router, NativeWind, Zustand, React Query (EAS)
+        guidance_files: [CLAUDE.md, openspec/config.yaml, .agents/skills/enforce-project-structure]
+      - name: customer-web
+        path: C:/Users/crono/GIT/appxcale/customer-web
+        integration_branch: main
+        pr_target: main
+        kind: web
+        stack: React 19, Vite 6, TypeScript
+        guidance_files: []
+    notes:
+      - Ignore cw-link (second clone of customer-web) and numbered worktree folders such as reckn-backend-3305.
+      - Cards and chatter notes are written in English; client calls are in Spanish.
+      - Client calls (Alex) are usually on the appxcale Fathom account, sometimes on camilo, sometimes split into two recordings.
+      - Assigning a user stamps planned_date_start (GOTCHAS 11); expect it on read-back.
+      - Session prompts live in opencode-prompts/reckn-YYYY-MM-DD[-slug]/ with decisions/<id>.md.
+      - Promotion is dev -> staging -> main, one PR per hop (backend and dashboard workflows).
+
+  nomina:
+    odoo_project_id: 12
+    odoo_project_name: "Mi Nomina"
+    branch_prefix: NOMINA
+    deploy_skill: C:/Users/crono/GIT/appxcale/mi-nomina/.claude/skills/deploy-prod-nomina
+    wiki_client_dir: wiki/clients/alianpro
+    fathom_accounts: [camilo]
+    repos:
+      - name: mi-nomina
+        path: C:/Users/crono/GIT/appxcale/mi-nomina
+        integration_branch: main
+        pr_target: main
+        kind: fullstack-web
+        stack: Django 4.2 + DRF + simplejwt + Postgres (backend-django/); React 19, Vite 7, TS, Tailwind + shadcn (frontend-web/)
+        guidance_files: [AGENTS.md, CLAUDE.md, openspec/config.yaml]
+    notes:
+      - The board is "Mi Nomina" (id 12), NOT the empty "Alianpro" board (id 33) that the odoo.py alias resolves to.
+      - SDD is mandatory per the repo AGENTS.md, so every card is at least SDD-sized for task-prompt.
+      - Card language is mixed (new cards Spanish, some English); a note follows its card's language.
+      - Fabiola's meetings are on the camilo Fathom account; speaker labels are unreliable.
+      - master is stale; main is integration and production.
+
+  buyer:
+    odoo_project_id: 14
+    odoo_project_name: "Five C Group"
+    branch_prefix: BUYER
+    deploy_skill: skills/deploy-888buyer
+    wiki_client_dir: wiki/clients/five-consulting-group
+    fathom_accounts: [camilo, appxcale]
+    repos:
+      - name: 888buyer-backend
+        path: C:/Users/crono/GIT/appxcale/888buyer-backend
+        integration_branch: stable
+        pr_target: stable
+        kind: backend
+        stack: Express 5, Prisma 7, SQLite, TypeScript, vitest, PM2
+        guidance_files: [CLAUDE.md, openspec/config.yaml]
+      - name: 888buyer-frontend
+        path: C:/Users/crono/GIT/appxcale/888buyer-frontend
+        integration_branch: stable
+        pr_target: stable
+        kind: mobile
+        stack: Expo 54, RN 0.81, React 19.1, TypeScript (EAS owner fivecgroup-org)
+        guidance_files: [CLAUDE.md]
+      - name: 888buyer-web
+        path: C:/Users/crono/GIT/appxcale/888buyer-web
+        integration_branch: stable
+        pr_target: stable
+        kind: web
+        stack: React 19, Vite 5, TypeScript, vitest, Playwright (deploy.sh)
+        guidance_files: [CLAUDE.md, DEPLOY.md]
+    notes:
+      - main is abandoned on all three repos; stable is production. Backend also has a staging branch.
+      - Existing branches in these repos use odoo-<id> / <type>/odoo-<id>-<slug>; this workflow uses BUYER-<id>-<slug> (agreed 2026-11-12).
+      - No CI/CD and no branch protection on stable; every release is manual.
+      - Onboarding docs live in C:/Users/crono/GIT/appxcale/888buyer-onboarding (never open the TEST-ACCOUNTS file).
