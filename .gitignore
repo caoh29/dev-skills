@@ -8,3 +8,6 @@ state/**/brief-*.md
 
 __pycache__/
 .pytest_cache/
+
+# debug-reckn fix-mode switch: local and short-lived, never committed
+state/**/.fix-mode

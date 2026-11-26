@@ -51,6 +51,7 @@ projects:
     odoo_project_name: "Reck'N"
     branch_prefix: RECKN
     deploy_skill: skills/deploy-reckn
+    debug_skill: skills/debug-reckn
     wiki_client_dir: wiki/clients/reck-n
     fathom_accounts: [appxcale, camilo]
     repos:
@@ -102,6 +103,7 @@ projects:
     odoo_project_name: "Mi Nomina"
     branch_prefix: NOMINA
     deploy_skill: C:/Users/crono/GIT/appxcale/mi-nomina/.claude/skills/deploy-prod-nomina
+    debug_skill: C:/Users/crono/GIT/appxcale/mi-nomina/.claude/skills/debug-mi-nomina
     wiki_client_dir: wiki/clients/alianpro
     fathom_accounts: [camilo]
     repos:
@@ -124,6 +126,7 @@ projects:
     odoo_project_name: "Five C Group"
     branch_prefix: BUYER
     deploy_skill: skills/deploy-888buyer
+    debug_skill: C:/Users/crono/GIT/appxcale/888buyer-backend/.claude/skills/debug-888buyer
     wiki_client_dir: wiki/clients/five-consulting-group
     fathom_accounts: [camilo, appxcale]
     repos:
