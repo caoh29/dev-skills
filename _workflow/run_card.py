@@ -412,10 +412,11 @@ def build_runtime_command(
             if resume_note:
                 argv.append(resume_note)
     elif runtime_name in ("claude-max", "claude-pro") or cmd == "claude":
+        sep = ["--"] if add_dir_args else []
         if interactive:
-            argv = [cmd, *add_dir_args, prompt_arg]
+            argv = [cmd, *add_dir_args, *sep, prompt_arg]
         else:
-            argv = [cmd, "-p", *add_dir_args, prompt_arg]
+            argv = [cmd, "-p", *add_dir_args, *sep, prompt_arg]
     else:
         raise CardError(f"Unsupported runtime: {runtime_name}")
 
@@ -1301,7 +1302,8 @@ def build_fix_command(
     elif runtime_name == "opencode" or cmd == "opencode":
         argv = [cmd, str(primary_dir)] if interactive else [cmd, "run", "--auto", prompt_arg]
     elif runtime_name in ("claude-max", "claude-pro") or cmd == "claude":
-        argv = [cmd, *add_dir_args, prompt_arg] if interactive else [cmd, "-p", *add_dir_args, prompt_arg]
+        sep = ["--"] if add_dir_args else []
+        argv = [cmd, *add_dir_args, *sep, prompt_arg] if interactive else [cmd, "-p", *add_dir_args, *sep, prompt_arg]
     else:
         raise CardError(f"Unsupported runtime: {runtime_name}")
 

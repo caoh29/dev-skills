@@ -395,3 +395,8 @@ def test_build_fix_command_headless_and_interactive(tmp_path):
     assert argv_int[0] == "claude"
     assert "-p" not in argv_int
     assert env_pro["CLAUDE_CONFIG_DIR"].endswith(".claude-personal")
+
+    argv_multi, _ = rc.build_runtime_command(
+        "claude-max", {"cmd": "claude"}, tmp_path / "p.md", primary, [extra], interactive=True
+    )
+    assert argv_multi[:4] == ["claude", "--add-dir", str(extra), "--"]
