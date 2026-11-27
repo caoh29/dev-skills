@@ -69,6 +69,23 @@ foreach ($skill in Get-ChildItem -LiteralPath $SkillsDir -Directory) {
 }
 $report | Format-Table -AutoSize
 
+# Install global `run-card` CLI shim into ~/.local/bin (already on PATH on Windows).
+$BinDir = Join-Path $HOME ".local\bin"
+$RunCardPy = Join-Path $RepoRoot "_workflow\run_card.py"
+if (Test-Path -LiteralPath $RunCardPy) {
+    if (-not (Test-Path -LiteralPath $BinDir)) {
+        if ($PSCmdlet.ShouldProcess($BinDir, "Create bin directory")) {
+            New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+        }
+    }
+    $CmdShim = Join-Path $BinDir "run-card.cmd"
+    $CmdContent = "@echo off`r`n$Python `"$RunCardPy`" %*`r`n"
+    if ($PSCmdlet.ShouldProcess($CmdShim, "Install global run-card.cmd shim")) {
+        [System.IO.File]::WriteAllText($CmdShim, $CmdContent, [System.Text.UTF8Encoding]::new($false))
+        Write-Host "Installed global shim: $CmdShim"
+    }
+}
+
 if ($Schedule) {
     $script = Join-Path $RepoRoot "_workflow\collect_brief.py"
     $action = New-ScheduledTaskAction -Execute $Python -Argument "`"$script`" --project all" -WorkingDirectory $RepoRoot

@@ -49,7 +49,7 @@ Mi Nómina deploys with its own repo skill (`mi-nomina/.claude/skills/deploy-pro
 
 ## 2. `run-card` Playbook (Card Execution)
 
-Run all commands from `C:\Users\crono\GIT\dev-skills` (every subcommand supports `--dry-run`).
+Run `./install.ps1` once to install the global `run-card` shim into `~/.local/bin` — then run `run-card ...` from **any directory** (PowerShell, `herdr`, CMD). You can also run `.\run-card.ps1 ...` directly from `C:\Users\crono\GIT\dev-skills`. Every subcommand supports `--dry-run`.
 
 ### Step A — Plan (interactive, protects product quality)
 Creates isolated git worktrees under `C:\Users\crono\GIT\appxcale\.worktrees\<branch>\<repo>` (copying `.env` and junction-linking `env`/`venv` so your main checkouts stay clean on `dev`/`main`/`stable`), then opens the native runtime with the planner prompt:
@@ -186,8 +186,8 @@ Odoo and Fathom access reuse the llm-wiki tools (`tools/odoo-api`, `tools/fathom
 ## 5. Setup & Tests
 
 ```powershell
-./install.ps1 -WhatIf     # preview skill junctions
-./install.ps1             # link skills into ~/.claude, ~/.config/opencode, ~/.gemini
+./install.ps1 -WhatIf     # preview skill junctions + global run-card shim
+./install.ps1             # link skills into ~/.claude, ~/.config/opencode, ~/.gemini + install ~/.local/bin/run-card.cmd
 ./install.ps1 -Schedule   # also run collect_brief.py on weekdays at 07:00 (opt-in)
 ```
 
