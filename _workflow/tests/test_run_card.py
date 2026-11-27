@@ -223,7 +223,7 @@ def test_build_runtime_command_variants(tmp_path):
     argv, env = rc.build_runtime_command(
         "claude-max", {"cmd": "claude"}, prompt, primary, [secondary], interactive=False
     )
-    assert argv[:4] == ["claude", "-p", "--add-dir", str(secondary)]
+    assert argv[:6] == ["claude", "-p", "--permission-mode", "auto", "--add-dir", str(secondary)]
     assert env == {}
 
     # claude-pro expands CLAUDE_CONFIG_DIR
@@ -411,5 +411,16 @@ def test_build_fix_command_headless_and_interactive(tmp_path):
         model="sonnet",
         effort="medium",
     )
-    assert argv_sonnet[:8] == ["claude", "-p", "--model", "sonnet", "--effort", "medium", "--add-dir", str(extra)]
-    assert argv_sonnet[8] == "--"
+    assert argv_sonnet[:10] == [
+        "claude",
+        "-p",
+        "--permission-mode",
+        "auto",
+        "--model",
+        "sonnet",
+        "--effort",
+        "medium",
+        "--add-dir",
+        str(extra),
+    ]
+    assert argv_sonnet[10] == "--"

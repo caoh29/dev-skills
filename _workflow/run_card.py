@@ -421,7 +421,7 @@ def build_runtime_command(
         if interactive:
             argv = [cmd, *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
         else:
-            argv = [cmd, "-p", *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
+            argv = [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
     else:
         raise CardError(f"Unsupported runtime: {runtime_name}")
 
@@ -705,15 +705,34 @@ def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if args.dry_run:
         return 0
 
-    proc = _run(argv, cwd=primary_dir, env=env_overrides, check=False, capture=not args.interactive)
     captured = ""
-    if not args.interactive:
-        captured = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
-        if captured:
-            print(captured)
-    if proc.returncode != 0:
-        print(f"[build] runtime exited with code {proc.returncode}", file=sys.stderr)
-        return proc.returncode
+    if args.interactive:
+        proc = _run(argv, cwd=primary_dir, env=env_overrides, check=False, capture=False)
+        rc_code = proc.returncode
+    else:
+        merged_env = os.environ.copy()
+        merged_env.update(env_overrides)
+        chunks: list[str] = []
+        with subprocess.Popen(
+            argv,
+            cwd=str(primary_dir),
+            env=merged_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        ) as child:
+            assert child.stdout is not None
+            for line in child.stdout:
+                print(line, end="", flush=True)
+                chunks.append(line)
+            rc_code = child.wait()
+        captured = "".join(chunks)
+    if rc_code != 0:
+        print(f"[build] runtime exited with code {rc_code}", file=sys.stderr)
+        return rc_code
 
     results = [
         check_worktree_gate(repo_cfg["name"], wt, card_id=args.card_id, branch_prefix=branch_prefix)
@@ -1324,7 +1343,7 @@ def build_fix_command(
         argv = (
             [cmd, *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
             if interactive
-            else [cmd, "-p", *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
+            else [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
         )
     else:
         raise CardError(f"Unsupported runtime: {runtime_name}")
