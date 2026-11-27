@@ -347,3 +347,23 @@ def test_cmd_ios_spawns_wt_tabs_per_repo(monkeypatch, tmp_path):
     assert len(launched) == 1
     assert "--title" in launched[0]
     assert "ios:customer-expo" in launched[0]
+
+
+def test_classify_pr_checks():
+    assert rc.classify_pr_checks([])[0] == "PASS"
+    assert rc.classify_pr_checks([{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}])[0] == "PASS"
+    assert rc.classify_pr_checks([{"name": "ci", "status": "IN_PROGRESS", "conclusion": ""}])[0] == "PENDING"
+    assert rc.classify_pr_checks([{"name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}])[0] == "FAIL"
+
+
+def test_extract_and_format_ship_note(tmp_path):
+    report = tmp_path / "reports" / "3742.md"
+    report.parent.mkdir(parents=True)
+    report.write_text("# Report\n\n## Odoo note\nShipped category tiles & tests.\n\n## Next\nDone\n", encoding="utf-8")
+
+    note = rc.extract_ship_note("3742", "RECKN-3742-category-tiles", ["https://github.com/org/repo/pull/1"], batch_dir=tmp_path)
+    assert note == "Shipped category tiles & tests."
+    assert rc.format_odoo_note_html(note) == "<p>Shipped category tiles &amp; tests.</p>"
+
+    explicit = rc.extract_ship_note("3742", "RECKN-3742-category-tiles", [], batch_dir=tmp_path, explicit_note="Custom note")
+    assert explicit == "Custom note"

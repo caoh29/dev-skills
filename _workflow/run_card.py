@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import html
+import json
 import os
 import re
 import shlex
@@ -1129,6 +1131,256 @@ def cmd_dev(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
+# ----------------------------------------------------------------- ship (checks -> merge -> pull -> Odoo -> Engram -> clean)
+
+def classify_pr_checks(rollup: list[dict[str, Any]] | None) -> tuple[str, list[str]]:
+    """Classify GitHub statusCheckRollup into ('PASS'|'PENDING'|'FAIL', details)."""
+    if not rollup:
+        return "PASS", ["no CI checks configured"]
+
+    failing: list[str] = []
+    pending: list[str] = []
+    for item in rollup:
+        name = item.get("name") or item.get("context") or "check"
+        status = (item.get("status") or "").upper()
+        conclusion = (item.get("conclusion") or item.get("state") or "").upper()
+
+        if conclusion in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+            failing.append(f"{name}={conclusion}")
+        elif status in ("QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED") or conclusion in ("", "PENDING"):
+            pending.append(f"{name}={status or conclusion or 'PENDING'}")
+
+    if failing:
+        return "FAIL", failing
+    if pending:
+        return "PENDING", pending
+    return "PASS", [f"{len(rollup)} check(s) green"]
+
+
+def extract_ship_note(
+    card_id: str,
+    branch: str,
+    pr_urls: list[str],
+    batch_dir: Path | None = None,
+    explicit_note: str | None = None,
+) -> str:
+    """Resolve plain-text English chatter note: --note > reports/<id>.md Odoo section > auto summary."""
+    if explicit_note and explicit_note.strip():
+        return explicit_note.strip()
+
+    if batch_dir:
+        report_path = batch_dir / "reports" / f"{card_id}.md"
+        if report_path.exists():
+            text = report_path.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"(?im)^#{2,4}\s*Odoo(?:\s+note)?\s*\n+(.+?)(?=\n#{1,4}\s|\n```|\Z)", text, re.DOTALL)
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+
+    links = ", ".join(pr_urls) if pr_urls else "(no PRs)"
+    return f"Shipped {branch} to integration branch. PR(s): {links}"
+
+
+def format_odoo_note_html(plain_note: str) -> str:
+    """Wrap plain text lines as safe HTML paragraphs for Odoo mt_note chatter."""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", plain_note.strip()) if p.strip()]
+    if not paragraphs:
+        return "<p>Shipped.</p>"
+    return "".join(f"<p>{html.escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs)
+
+
+def _wiki_root(cfg: dict[str, Any]) -> Path:
+    env = os.environ.get("LLM_WIKI")
+    return Path(env) if env else Path(cfg.get("wiki_root_default", "C:/Users/crono/GIT/appxcale/llm-wiki"))
+
+
+def _odoo_python(wiki_dir: Path) -> str:
+    venv_py = wiki_dir / "tools" / "odoo-api" / ".venv" / "Scripts" / "python.exe"
+    return str(venv_py) if venv_py.exists() else sys.executable
+
+
+def ship_update_odoo(
+    cfg: dict[str, Any],
+    project_id: int,
+    card_id: str,
+    stage_name: str,
+    note_html: str,
+) -> dict[str, Any]:
+    """Post chatter note and move stage via llm-wiki tools/odoo-api/odoo.py, with read-back."""
+    wiki_dir = _wiki_root(cfg)
+    odoo_dir = wiki_dir / "tools" / "odoo-api"
+    if not (odoo_dir / "odoo.py").exists():
+        raise CardError(f"odoo.py not found at {odoo_dir}")
+
+    helper = (
+        "import json, sys; "
+        f"sys.path.insert(0, {str(odoo_dir)!r}); "
+        "from odoo import Odoo; "
+        "payload = json.loads(sys.stdin.read()); "
+        "o = Odoo(); "
+        "tid, pid = int(payload['card_id']), int(payload['project_id']); "
+        "mid = o.post_note(tid, payload['note_html']); "
+        "o.move_stage(tid, pid, payload['stage']); "
+        "row = o.call('project.task', 'read', [[tid]], {'fields': ['stage_id', 'name']})[0]; "
+        "print(json.dumps({'note_id': mid, 'note_body': o.note_body(mid), 'stage': row['stage_id'][1], 'name': row['name']}))"
+    )
+    payload = json.dumps(
+        {"card_id": int(card_id), "project_id": int(project_id), "stage": stage_name, "note_html": note_html}
+    )
+    proc = subprocess.run(
+        [_odoo_python(wiki_dir), "-c", helper],
+        input=payload,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise CardError(f"Odoo update failed: {(proc.stderr or proc.stdout).strip()}")
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _sync_local_integration(repo_cfg: dict[str, Any], branch: str) -> str:
+    """Fetch origin/<integration> and fast-forward main checkout if clean."""
+    repo_path = Path(repo_cfg["path"])
+    integration = repo_cfg["integration_branch"]
+    _git(repo_path, "fetch", "origin", integration, check=False)
+
+    dirty = _git(repo_path, "status", "--porcelain", check=False).stdout.strip()
+    if dirty:
+        return f"fetched only (dirty working tree at {repo_path})"
+
+    cur = _git(repo_path, "branch", "--show-current", check=False).stdout.strip()
+    if cur == branch:
+        _git(repo_path, "checkout", integration, check=False)
+        cur = _git(repo_path, "branch", "--show-current", check=False).stdout.strip()
+
+    if cur == integration:
+        pull = _git(repo_path, "pull", "--ff-only", "origin", integration, check=False)
+        if pull.returncode == 0:
+            return f"pulled {integration}"
+        return f"pull failed ({pull.stderr.strip()})"
+    return f"fetched only (checked out on '{cur}')"
+
+
+def cmd_ship(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    _, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project, repos_arg=args.repos
+    )
+    branch_prefix = (project_cfg.get("branch_prefix") or "").strip()
+    tag = f"{branch_prefix}-{args.card_id}" if branch_prefix else args.card_id
+
+    # 1. Inspect open/merged PRs and CI checks across every target repo.
+    pr_records: list[dict[str, Any]] = []
+    blocked = False
+    for repo_cfg in target_repos:
+        repo_path = Path(repo_cfg["path"])
+        view = _run(
+            [
+                "gh", "pr", "view", branch,
+                "--json", "number,url,title,state,isDraft,mergeable,baseRefName,statusCheckRollup",
+            ],
+            cwd=repo_path,
+            check=False,
+        )
+        if view.returncode != 0:
+            pr_records.append({"repo_cfg": repo_cfg, "pr": None, "check_state": "NONE", "details": ["no PR found"]})
+            continue
+        pr = json.loads(view.stdout)
+        check_state, details = classify_pr_checks(pr.get("statusCheckRollup"))
+        pr_records.append({"repo_cfg": repo_cfg, "pr": pr, "check_state": check_state, "details": details})
+        if pr.get("state") == "OPEN" and check_state in ("FAIL", "PENDING") and not args.skip_checks:
+            blocked = True
+
+    pr_urls = [rec["pr"]["url"] for rec in pr_records if rec["pr"]]
+    plain_note = extract_ship_note(args.card_id, branch, pr_urls, batch_dir=batch_dir, explicit_note=args.note)
+    note_html = format_odoo_note_html(plain_note)
+
+    print(f"[ship] card={tag} branch={branch} project={project_cfg['odoo_project_name']} (id={project_cfg['odoo_project_id']})")
+    for rec in pr_records:
+        name = rec["repo_cfg"]["name"]
+        pr = rec["pr"]
+        if not pr:
+            print(f"  - {name}: no PR for branch {branch}")
+            continue
+        draft_lbl = " [DRAFT]" if pr.get("isDraft") else ""
+        print(
+            f"  - {name}: PR #{pr['number']}{draft_lbl} ({pr['state']} -> {pr['baseRefName']}) "
+            f"checks={rec['check_state']} ({', '.join(rec['details'])}) {pr['url']}"
+        )
+
+    print(f"  - Odoo: move to '{args.stage}' + post chatter note: {plain_note}")
+    print(f"  - Engram: save shipped decision (project={target_repos[0]['name']})")
+    print(f"  - Worktrees: {'keep' if args.keep_worktrees else 'clean'}")
+
+    if blocked:
+        print("error: PR checks are not green (pass --skip-checks to override).", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        print("[dry-run] no PRs merged, no Odoo/Engram writes, no worktrees removed.")
+        return 0
+
+    if not args.yes:
+        ans = input("Proceed with merge, local pull, Odoo update, Engram save, and clean? [y/N]: ").strip().lower()
+        if ans not in ("y", "yes"):
+            print("[ship] aborted by user.")
+            return 1
+
+    # 2. Mark Draft PRs ready, merge with --merge, and pull local integration branch.
+    for rec in pr_records:
+        repo_cfg = rec["repo_cfg"]
+        repo_path = Path(repo_cfg["path"])
+        pr = rec["pr"]
+        if pr and pr.get("state") == "OPEN":
+            if pr.get("isDraft"):
+                rdy = _run(["gh", "pr", "ready", str(pr["number"])], cwd=repo_path, check=False)
+                if rdy.returncode != 0:
+                    print(f"[ship] {repo_cfg['name']}: gh pr ready failed: {rdy.stderr.strip()}", file=sys.stderr)
+                    return rdy.returncode
+            mrg = _run(["gh", "pr", "merge", str(pr["number"]), "--merge"], cwd=repo_path, check=False)
+            if mrg.returncode != 0:
+                print(f"[ship] {repo_cfg['name']}: gh pr merge failed: {mrg.stderr.strip()}", file=sys.stderr)
+                return mrg.returncode
+            print(f"[ship] {repo_cfg['name']}: merged PR #{pr['number']}")
+        sync_msg = _sync_local_integration(repo_cfg, branch)
+        print(f"[ship] {repo_cfg['name']}: local {sync_msg}")
+
+    # 3. Post Odoo chatter note and move to In Review (with read-back).
+    if not args.no_odoo:
+        odoo_res = ship_update_odoo(
+            cfg,
+            project_id=int(project_cfg["odoo_project_id"]),
+            card_id=args.card_id,
+            stage_name=args.stage,
+            note_html=note_html,
+        )
+        print(f"[ship] Odoo updated: stage='{odoo_res['stage']}' note_id={odoo_res['note_id']} ({odoo_res['name']})")
+
+    # 4. Save shipped summary in Engram and clean worktrees.
+    if not args.no_engram and shutil.which("engram"):
+        title = f"Shipped {tag} ({branch})"
+        body = (
+            f"What: Merged PR(s) for {branch} and moved Odoo #{args.card_id} to {args.stage}. "
+            f"Where: {', '.join(r['name'] for r in target_repos)}. "
+            f"PRs: {', '.join(pr_urls) or 'none'}."
+        )
+        eg = _run(
+            ["engram", "save", title, body, "--type", "decision", "--project", target_repos[0]["name"], "--scope", "project"],
+            check=False,
+        )
+        if eg.returncode == 0:
+            print(f"[ship] Engram saved: {title}")
+        else:
+            print(f"[ship] Engram save warning: {(eg.stderr or eg.stdout).strip()}", file=sys.stderr)
+
+    if not args.keep_worktrees:
+        clean_args = argparse.Namespace(card_id=args.card_id, force=False, dry_run=False)
+        cmd_clean(clean_args, cfg)
+
+    return 0
+
+
 def cmd_clean(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     branch, _ = _find_branch_for_card(cfg, args.card_id)
     branch_dir = Path(cfg["worktrees_root"]) / branch
@@ -1222,6 +1474,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--no-docker", action="store_true", help="Skip docker compose up -d")
     p_dev.add_argument("--dry-run", action="store_true")
 
+    p_ship = sub.add_parser("ship", help="Verify PR checks, merge PRs, pull local integration, update Odoo, save Engram, clean worktrees.")
+    p_ship.add_argument("card_id")
+    p_ship.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_ship.add_argument("--repos", help="Comma-separated repo names")
+    p_ship.add_argument("--stage", default="In Review", help="Target Odoo stage (default: In Review)")
+    p_ship.add_argument("--note", help="Override Odoo chatter note text")
+    p_ship.add_argument("--skip-checks", action="store_true", help="Allow merge even if checks are pending/failing")
+    p_ship.add_argument("--no-odoo", action="store_true", help="Skip Odoo chatter + stage move")
+    p_ship.add_argument("--no-engram", action="store_true", help="Skip Engram save")
+    p_ship.add_argument("--keep-worktrees", action="store_true", help="Do not clean worktrees after shipping")
+    p_ship.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt")
+    p_ship.add_argument("--dry-run", action="store_true")
+
     p_clean = sub.add_parser("clean", help="Remove card worktree(s) and prune repos.")
     p_clean.add_argument("card_id")
     p_clean.add_argument("--force", action="store_true")
@@ -1240,6 +1505,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "ios": cmd_ios,
         "dev": cmd_dev,
+        "ship": cmd_ship,
         "clean": cmd_clean,
     }
     try:
