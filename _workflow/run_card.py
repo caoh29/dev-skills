@@ -385,6 +385,8 @@ def build_runtime_command(
     resume_note: str | None = None,
     use_herdr: bool = False,
     herdr_available: bool | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Build (argv, env_overrides) for a configured runtime."""
     cmd = str(runtime_cfg.get("cmd") or runtime_name)
@@ -399,24 +401,27 @@ def build_runtime_command(
     for d in extra_dirs:
         add_dir_args.extend(["--add-dir", str(d)])
 
+    model_args: list[str] = ["--model", model] if model else []
+    effort_args: list[str] = ["--effort", effort] if effort else []
+
     if runtime_name == "agy" or cmd == "agy":
         if interactive:
-            argv = [cmd, "-i", *add_dir_args, prompt_arg]
+            argv = [cmd, "-i", *model_args, *effort_args, *add_dir_args, prompt_arg]
         else:
-            argv = [cmd, "-p", "--mode", "auto", *add_dir_args, prompt_arg]
+            argv = [cmd, "-p", "--mode", "auto", *model_args, *effort_args, *add_dir_args, prompt_arg]
     elif runtime_name == "opencode" or cmd == "opencode":
         if interactive:
             argv = [cmd, str(primary_dir)]
         else:
-            argv = [cmd, "run", "--file", str(prompt_file), "--auto"]
+            argv = [cmd, "run", *model_args, "--file", str(prompt_file), "--auto"]
             if resume_note:
                 argv.append(resume_note)
     elif runtime_name in ("claude-max", "claude-pro") or cmd == "claude":
         sep = ["--"] if add_dir_args else []
         if interactive:
-            argv = [cmd, *add_dir_args, *sep, prompt_arg]
+            argv = [cmd, *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
         else:
-            argv = [cmd, "-p", *add_dir_args, *sep, prompt_arg]
+            argv = [cmd, "-p", *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
     else:
         raise CardError(f"Unsupported runtime: {runtime_name}")
 
@@ -639,6 +644,8 @@ def cmd_plan(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         extra_dirs=extra_dirs,
         interactive=True,
         use_herdr=args.herdr,
+        model=args.model,
+        effort=args.effort,
     )
 
     print(f"[plan] card={args.card_id} branch={branch} prompt={prompt_path}")
@@ -687,6 +694,8 @@ def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         extra_dirs=extra_dirs,
         interactive=args.interactive,
         resume_note=resume_note,
+        model=args.model,
+        effort=args.effort,
     )
 
     print(f"[build] card={args.card_id} branch={branch} prompt={prompt_path}")
@@ -1275,6 +1284,8 @@ def build_fix_command(
     interactive: bool,
     use_herdr: bool = False,
     herdr_available: bool | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Build (argv, env_overrides) for a QA iteration session on an existing card worktree."""
     cmd = str(runtime_cfg.get("cmd") or runtime_name)
@@ -1284,6 +1295,9 @@ def build_fix_command(
     add_dir_args: list[str] = []
     for d in extra_dirs:
         add_dir_args.extend(["--add-dir", str(d)])
+
+    model_args: list[str] = ["--model", model] if model else []
+    effort_args: list[str] = ["--effort", effort] if effort else []
 
     dec_ref = f"Context: {decision_path}. " if decision_path.exists() else ""
     if feedback:
@@ -1298,12 +1312,20 @@ def build_fix_command(
         )
 
     if runtime_name == "agy" or cmd == "agy":
-        argv = [cmd, "-i", *add_dir_args, prompt_arg] if interactive else [cmd, "-p", "--mode", "auto", *add_dir_args, prompt_arg]
+        argv = (
+            [cmd, "-i", *model_args, *effort_args, *add_dir_args, prompt_arg]
+            if interactive
+            else [cmd, "-p", "--mode", "auto", *model_args, *effort_args, *add_dir_args, prompt_arg]
+        )
     elif runtime_name == "opencode" or cmd == "opencode":
-        argv = [cmd, str(primary_dir)] if interactive else [cmd, "run", "--auto", prompt_arg]
+        argv = [cmd, str(primary_dir)] if interactive else [cmd, "run", *model_args, "--auto", prompt_arg]
     elif runtime_name in ("claude-max", "claude-pro") or cmd == "claude":
         sep = ["--"] if add_dir_args else []
-        argv = [cmd, *add_dir_args, *sep, prompt_arg] if interactive else [cmd, "-p", *add_dir_args, *sep, prompt_arg]
+        argv = (
+            [cmd, *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
+            if interactive
+            else [cmd, "-p", *model_args, *effort_args, *add_dir_args, *sep, prompt_arg]
+        )
     else:
         raise CardError(f"Unsupported runtime: {runtime_name}")
 
@@ -1341,6 +1363,8 @@ def cmd_fix(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         feedback=args.feedback,
         interactive=interactive,
         use_herdr=args.herdr,
+        model=args.model,
+        effort=args.effort,
     )
 
     print(f"[fix] card={args.card_id} branch={branch} mode={'interactive' if interactive else 'headless'} runtime={runtime_name}")
@@ -1553,6 +1577,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("card_id")
     p_plan.add_argument("--project", choices=["reckn", "nomina", "buyer"])
     p_plan.add_argument("--runtime", default="claude-max", choices=["claude-max", "claude-pro", "agy", "opencode"])
+    p_plan.add_argument("--model", help="Override model (e.g. opus, sonnet, or provider/model#variant for opencode)")
+    p_plan.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort (claude/agy)")
     p_plan.add_argument("--repos", help="Comma-separated repo names")
     p_plan.add_argument("--herdr", action="store_true", help="Launch via herdr if available")
     p_plan.add_argument("--dry-run", action="store_true")
@@ -1561,6 +1587,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("card_id")
     p_build.add_argument("--project", choices=["reckn", "nomina", "buyer"])
     p_build.add_argument("--runtime", default="agy", choices=["agy", "opencode", "claude-max", "claude-pro"])
+    p_build.add_argument("--model", help="Override model (e.g. sonnet, opus, or provider/model#variant for opencode)")
+    p_build.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort (claude/agy)")
     p_build.add_argument("--interactive", action="store_true")
     p_build.add_argument("--no-pr", action="store_true")
     p_build.add_argument("--dry-run", action="store_true")
@@ -1595,6 +1623,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--project", choices=["reckn", "nomina", "buyer"])
     p_fix.add_argument("--repos", help="Comma-separated repo names")
     p_fix.add_argument("--runtime", default="agy", choices=["agy", "claude-max", "claude-pro", "opencode"])
+    p_fix.add_argument("--model", help="Override model (e.g. sonnet, opus, or provider/model#variant for opencode)")
+    p_fix.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort (claude/agy)")
     p_fix.add_argument("--interactive", action="store_true", help="Force interactive session even with feedback")
     p_fix.add_argument("--herdr", action="store_true", help="Launch via herdr if available")
     p_fix.add_argument("--no-push", action="store_true", help="Do not auto-push after headless fix")

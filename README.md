@@ -67,13 +67,17 @@ Creates isolated git worktrees under `C:\Users\crono\GIT\appxcale\.worktrees\<br
 Runs the builder prompt in the same worktree, enforces the **mechanical Quality Gate** (working tree clean, new commits after RED, **RED test files untouched**), writes `<batch>/reports/<id>.md`, pushes the branch, and opens **Draft PR(s)** so GitHub `pr-checks` start immediately:
 
 ```powershell
-.\run-card.ps1 build 3742                      # defaults to agy headless
-.\run-card.ps1 build 3742 --runtime opencode   # OpenCode headless
-.\run-card.ps1 build 3742 --runtime claude-pro # quota fallback: resumes on same worktree from decisions/<id>.md
-.\run-card.ps1 build 3742 --interactive        # watch/steer live instead of headless
-.\run-card.ps1 build 3742 --no-pr              # stop after local Quality Gate without pushing
-.\run-card.ps1 check 3742                      # re-run Quality Gate read-only anytime
+.\run-card.ps1 build 3742                                                    # defaults to agy headless
+.\run-card.ps1 build 3742 --runtime claude-max --model sonnet --effort medium # Claude Max with Sonnet
+.\run-card.ps1 build 3742 --runtime claude-pro --model sonnet --effort low    # personal Claude Pro
+.\run-card.ps1 build 3742 --runtime agy --effort high                         # Antigravity with custom effort
+.\run-card.ps1 build 3742 --runtime opencode --model provider/model#variant   # OpenCode headless
+.\run-card.ps1 build 3742 --interactive                                       # watch/steer live instead of headless
+.\run-card.ps1 build 3742 --no-pr                                             # stop after local Quality Gate without pushing
+.\run-card.ps1 check 3742                                                     # re-run Quality Gate read-only anytime
 ```
+
+`--model` and `--effort` (`low|medium|high|xhigh|max`, for `claude`/`agy`; OpenCode uses `provider/model#variant` in `--model`) work on `plan`, `build`, and `fix`.
 
 **Quota rotation:** if a subscription runs out mid-build, re-run `build` with another `--runtime`. It detects existing WIP/commits and resumes from `decisions/<id>.md` + `git status`.
 

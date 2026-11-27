@@ -400,3 +400,16 @@ def test_build_fix_command_headless_and_interactive(tmp_path):
         "claude-max", {"cmd": "claude"}, tmp_path / "p.md", primary, [extra], interactive=True
     )
     assert argv_multi[:4] == ["claude", "--add-dir", str(extra), "--"]
+
+    argv_sonnet, _ = rc.build_runtime_command(
+        "claude-max",
+        {"cmd": "claude"},
+        tmp_path / "p.md",
+        primary,
+        [extra],
+        interactive=False,
+        model="sonnet",
+        effort="medium",
+    )
+    assert argv_sonnet[:8] == ["claude", "-p", "--model", "sonnet", "--effort", "medium", "--add-dir", str(extra)]
+    assert argv_sonnet[8] == "--"
