@@ -170,6 +170,8 @@ Configured in `_workflow/projects.yaml`:
 - `_workflow/projects.yaml` — projects, Odoo boards, repos, branches, runtimes, Mac builder.
 - `_workflow/collect_brief.py` — deterministic read-only brief → `state/<project>/brief-DATE.md`.
 - `_workflow/run_card.py` + `run-card.ps1` — card lifecycle runner (`plan`, `build`, `fix`, `check`, `dev`, `ios`, `ship`, `clean`).
+- `_workflow/test_reckn.py` — deterministic `reckn-backend` test wrapper (verifies Redis, prevents concurrent DB collisions, orders `TransactionTestCase` suites last).
+- `_workflow/fetch_attachments.py` — downloads Odoo task attachments into `<batch>/assets/<id>/`.
 - `_workflow/sync_state.md`, `knowledge-routing.md`, `odoo-writes.md` — shared protocols.
 - `state/<project>/` — sprint, daily, ops-log, and facts files (briefs are gitignored).
 - `docs/guia-de-trabajo.html` — visual Spanish workflow reference.

@@ -21,7 +21,7 @@ All under `C:\Users\crono\GIT\appxcale`. Ignore copies with a numeric suffix (fo
 
 | Repo | Integration / PR target | Stack | Checks |
 |---|---|---|---|
-| `reckn-backend` | `dev` | Django 3.2, DRF, Celery/RabbitMQ, Redis, Postgres, Python 3.10 | `TEST_DATABASE_NAME=<db> ./env/Scripts/python.exe manage.py test <labels> --keepdb` (verify) |
+| `reckn-backend` | `dev` | Django 3.2, DRF, Celery/RabbitMQ, Redis, Postgres, Python 3.10 | `python C:/Users/crono/GIT/dev-skills/_workflow/test_reckn.py <labels>` (checks Redis, locks DB, runs `TransactionTestCase` last) |
 | `dashboard` | `dev` | React 17, CRA, React Router 5, axios, react-bootstrap | `CI=true npx react-scripts test --watchAll=false -- <path>`, `npm run build` |
 | `reckn-host-app` | `dev` | Expo 55, React 19.2, TS | `npm run lint`, `npm test` |
 | `customer-expo` | `dev` | Expo 55, RN 0.83, expo-router, NativeWind, Zustand, React Query | `npm run lint`, `npm test` |
