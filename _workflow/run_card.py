@@ -1709,7 +1709,10 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     metro_cmd = (
         f"{mac_env} && cd {remote_dir} && "
         f"if ! lsof -iTCP:8081 -sTCP:LISTEN >/dev/null 2>&1; then "
-        f"  nohup npx expo start --dev-client --port 8081 >/tmp/e2e-{args.card_id}/metro.log 2>&1 </dev/null & "
+        f"  python3 -c \"import subprocess; "
+        f"f=open('/tmp/e2e-{args.card_id}/metro.log','ab'); "
+        f"subprocess.Popen(['npx','expo','start','--dev-client','--port','8081'],"
+        f"stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,start_new_session=True,close_fds=True)\"; "
         f"  sleep 3; "
         f"fi"
     )
@@ -1731,11 +1734,19 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     effort_args = ["--effort", args.effort] if args.effort else []
 
     if runtime_name == "agy" or cmd == "agy":
-        agent_argv = [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, "-p", e2e_prompt]
+        agent_argv = (
+            [cmd, *model_args, *effort_args, "-i", e2e_prompt]
+            if args.interactive
+            else [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, "-p", e2e_prompt]
+        )
     elif runtime_name == "opencode" or cmd == "opencode":
-        agent_argv = [cmd, "run", *model_args, "--auto", e2e_prompt]
+        agent_argv = [cmd, str(Path(__file__).resolve().parent.parent)] if args.interactive else [cmd, "run", *model_args, "--auto", e2e_prompt]
     else:
-        agent_argv = [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, e2e_prompt]
+        agent_argv = (
+            [cmd, *model_args, *effort_args, e2e_prompt]
+            if args.interactive
+            else [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, e2e_prompt]
+        )
 
     print(f"[e2e] card={args.card_id} repo={repo_name} simulator='{args.device}' target={ssh_target} runtime={runtime_name}")
     if args.dry_run:
@@ -1754,8 +1765,13 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
     print(f"[e2e] ensuring Metro bundler is running on {ssh_target}:8081...")
     _run(["ssh", "-o", "BatchMode=yes", ssh_target, metro_cmd], check=False, capture=True)
+    print(f"[e2e] launching QA agent ({runtime_name}, mode={'interactive' if args.interactive else 'headless'})...")
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    if args.interactive:
+        proc = _run(agent_argv, cwd=Path(__file__).resolve().parent.parent, env=env_overrides, check=False, capture=False)
+        return proc.returncode
+
     merged_env = os.environ.copy()
     merged_env.update(env_overrides)
     chunks: list[str] = []
@@ -1880,6 +1896,7 @@ def cmd_go(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             effort=args.build_effort,
             scenario=None,
             skip_build=False,
+            interactive=False,
             dry_run=args.dry_run,
         )
         return cmd_e2e(e2e_args, cfg)
@@ -2033,6 +2050,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_e2e.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     p_e2e.add_argument("--scenario", help="Override E2E scenario instead of reading decisions/<id>.md")
     p_e2e.add_argument("--skip-build", action="store_true", help="Skip Simulator sync/build (app already running)")
+    p_e2e.add_argument("--interactive", action="store_true", help="Run QA agent in interactive TUI")
     p_e2e.add_argument("--dry-run", action="store_true")
 
     p_plan = sub.add_parser("plan", help="Prepare worktree(s) and launch interactive planner.")
