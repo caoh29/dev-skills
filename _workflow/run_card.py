@@ -1643,6 +1643,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt")
     p_ship.add_argument("--dry-run", action="store_true")
 
+    p_rel = sub.add_parser("release-check", help="Run read-only Reck'N release preflight (staging or prod).")
+    p_rel.add_argument("--target", default="staging", choices=["staging", "prod"])
+    p_rel.add_argument("--no-fetch", action="store_true")
+
     p_clean = sub.add_parser("clean", help="Remove card worktree(s) and prune repos.")
     p_clean.add_argument("card_id")
     p_clean.add_argument("--force", action="store_true")
@@ -1665,6 +1669,13 @@ def main(argv: list[str] | None = None) -> int:
         "ship": cmd_ship,
         "clean": cmd_clean,
     }
+    if args.command == "release-check":
+        import release_check  # local sibling module
+
+        rc_argv = ["--target", args.target, "--config", str(args.config)]
+        if args.no_fetch:
+            rc_argv.append("--no-fetch")
+        return release_check.main(rc_argv)
     try:
         return handlers[args.command](args, cfg)
     except CardError as exc:

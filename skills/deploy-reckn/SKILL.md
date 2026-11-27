@@ -43,9 +43,11 @@ path, else `C:/Users/crono/GIT/dev-skills`).
 
 ## Execution Steps
 
-1. Run Gate 1 from `references/runbook.md` §1: merged PRs and commits `origin/staging..origin/dev`,
-   CI on the head SHA, new migrations, new env var names, cards from `RECKN-<id>` refs, open PRs
-   still targeting `dev`.
+1. Run Gate 1 preflight deterministically via
+   `python C:/Users/crono/GIT/dev-skills/_workflow/release_check.py --target staging|prod`
+   (gathers commits ahead, `RECKN-<id>` cards, new Django migrations, new env var names,
+   mobile native/config triggers, and open PRs targeting `dev`), then cross-check CI on head SHA
+   per `references/runbook.md` §1.
 2. Present the preflight table and the exact staging plan. STOP.
 3. Gate 2 per runbook §2; smoke the staging URLs. Report run URLs and results.
 4. Gate 3 only if `customer-expo` or `reckn-host-app` changed: hand off to the `eas-release`

@@ -150,6 +150,7 @@ What `ship` does after you confirm `y`:
 
 ### Step F — Post-Merge Sanity Check & Releases
 - **Post-merge on `dev`:** for complex or multi-repo cards, do a quick smoke check on the merged `dev` branch to make sure nothing conflicts with recent teammate merges.
+- **Release preflight (`release-check`):** run `.\run-card.ps1 release-check --target staging` (Thursday night) or `--target prod` to get a read-only table of commits ahead, `RECKN-<id>` cards, pending Django migrations, new env var names, mobile native/config triggers (with EAS hints), and open PRs still targeting `dev`.
 - **Staging deploy (usually Thursday night):** promote `dev → staging` using `deploy-reckn` / `deploy-888buyer` / `/deploy-prod-nomina` so client demos are ready for Friday.
 - **Production deploy (biweekly / monthly / on request):** gated release with explicit `YES`, followed by manual QA in production.
 
