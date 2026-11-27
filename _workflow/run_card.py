@@ -1811,8 +1811,22 @@ def _try_find_prompt(prompts_root: Path, card_id: str, role: str, project: str |
         return None
 
 
+def _run_dev_smoke(cfg: dict[str, Any], target_repos: list[dict[str, Any]]) -> None:
+    """Post-merge sanity check on updated integration branches across touched repos."""
+    print("\n[smoke] Post-merge integration branch status:")
+    for repo_cfg in target_repos:
+        repo_path = Path(repo_cfg["path"])
+        integration = repo_cfg["integration_branch"]
+        cur = _git(repo_path, "branch", "--show-current", check=False).stdout.strip()
+        dirty = _git(repo_path, "status", "--porcelain", check=False).stdout.strip()
+        head = _git(repo_path, "log", "-n", "3", "--oneline", f"origin/{integration}", check=False).stdout.strip()
+        print(f"  - {repo_cfg['name']} (branch={cur}, dirty={'yes' if dirty else 'no'}):")
+        for line in head.splitlines():
+            print(f"      {line}")
+
+
 def cmd_go(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    """Orchestrate full card lifecycle from an Odoo ID: (task-prompt) -> plan -> build -> Draft PR (-> e2e)."""
+    """Single-terminal end-to-end card orchestrator: (task-prompt) -> plan -> build -> e2e/fix/ios -> ship -> dev smoke."""
     prompts_root = Path(cfg["prompts_root"])
     found = _try_find_prompt(prompts_root, args.card_id, role="any", project=args.project)
 
@@ -1839,70 +1853,180 @@ def cmd_go(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if not found:
             raise CardError(f"task-prompt finished but no prompt file for card {args.card_id} was found under {prompts_root}")
 
-    # Step 1: Plan (interactive human gate for M/L/SDD planner prompts).
+    # Detect whether this card is Planner+Builder (M/L/SDD) or Single-prompt (XS/S).
     batch_dir, _ = found
-    has_planner = _try_find_prompt(prompts_root, args.card_id, role="planner", project=args.project) is not None
-    if has_planner:
-        plan_args = argparse.Namespace(
-            card_id=args.card_id,
-            project=args.project,
-            runtime=args.plan_runtime,
-            model=args.plan_model,
-            effort=args.plan_effort,
-            repos=args.repos,
-            herdr=args.herdr,
-            dry_run=args.dry_run,
-        )
-        rc_plan = cmd_plan(plan_args, cfg)
-        if rc_plan != 0:
-            return rc_plan
+    planner_hit = _try_find_prompt(prompts_root, args.card_id, role="planner", project=args.project)
+    is_two_phase = planner_hit is not None and planner_hit[1].name.endswith("-planner.md")
+    decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
 
-        decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
-        if not args.dry_run and not decision_path.exists():
-            print(f"[go] stopped: {decision_path} was not created during planning.", file=sys.stderr)
-            return 1
+    # Step 1: Plan (only for two-phase cards; auto-skips if decisions/<id>.md already exists and user confirms).
+    if is_two_phase:
+        run_plan = True
+        if decision_path.exists() and not args.dry_run:
+            if args.auto:
+                run_plan = False
+                print(f"[go] {decision_path} already exists; skipping planner.")
+            else:
+                ans = input(f"[go] {decision_path} already exists. Re-run planner? [y/N]: ").strip().lower()
+                run_plan = ans in ("y", "yes")
+        if run_plan:
+            plan_args = argparse.Namespace(
+                card_id=args.card_id,
+                project=args.project,
+                runtime=args.plan_runtime,
+                model=args.plan_model,
+                effort=args.plan_effort,
+                repos=args.repos,
+                herdr=args.herdr,
+                dry_run=args.dry_run,
+            )
+            rc_plan = cmd_plan(plan_args, cfg)
+            if rc_plan != 0:
+                return rc_plan
+            if not args.dry_run and not decision_path.exists():
+                print(f"[go] stopped: {decision_path} was not created during planning.", file=sys.stderr)
+                return 1
+    else:
+        print(f"[go] card {args.card_id} is a single-prompt card (XS/S); going straight to build.")
 
     if not args.dry_run and not args.auto:
-        ans = input(f"Plan ready for card {args.card_id}. Launch builder + Quality Gate + Draft PR now? [y/N]: ").strip().lower()
-        if ans not in ("y", "yes"):
+        ans = input(f"[go] Launch builder for card {args.card_id} ({args.build_runtime})? [Y/n]: ").strip().lower()
+        if ans in ("n", "no"):
             print(f"[go] paused before build. Run `run-card build {args.card_id}` when ready.")
             return 0
 
-    # Step 2: Build + Quality Gate + Draft PR.
+    # Step 2: Build (interactive TUI by default in `go` unless --headless) + Quality Gate + Draft PR.
+    interactive_mode = not args.headless
     build_args = argparse.Namespace(
         card_id=args.card_id,
         project=args.project,
         runtime=args.build_runtime,
         model=args.build_model,
         effort=args.build_effort,
-        interactive=args.interactive_build,
+        interactive=interactive_mode,
         no_pr=args.no_pr,
         dry_run=args.dry_run,
     )
     rc_build = cmd_build(build_args, cfg)
-    if rc_build != 0:
-        return rc_build
+    if rc_build != 0 and not args.dry_run:
+        print(f"[go] build exited with code {rc_build} (you can still fix/pr/e2e below).")
 
-    # Step 3: Optional automated mobile E2E on Mac iOS Simulator.
+    # Resolve target repos and any mobile repos for multi-repo E2E.
+    _, _, _, _, _, _, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project, repos_arg=args.repos
+    )
+    mac_repos = (cfg.get("mac_builder") or {}).get("repos") or {}
+    mobile_repos = [r["name"] for r in target_repos if r["name"] in mac_repos]
+    e2e_rt = args.e2e_runtime or args.build_runtime
+    e2e_model = args.e2e_model or args.build_model
+    e2e_effort = args.e2e_effort or args.build_effort
+
+    def _run_all_e2e(skip_build: bool = False) -> int:
+        if not mobile_repos:
+            print(f"[go] card {args.card_id} touches no mobile repos; skipping mobile E2E.")
+            return 0
+        if not extract_e2e_scenario(decision_path):
+            print(f"[go] no `## E2E scenario` in {decision_path}; skipping mobile E2E.")
+            return 0
+        for m_repo in mobile_repos:
+            e2e_args = argparse.Namespace(
+                card_id=args.card_id,
+                project=args.project,
+                repo=m_repo,
+                host=None,
+                device=args.device,
+                runtime=e2e_rt,
+                model=e2e_model,
+                effort=e2e_effort,
+                scenario=None,
+                skip_build=skip_build,
+                interactive=interactive_mode,
+                dry_run=args.dry_run,
+            )
+            rc_e = cmd_e2e(e2e_args, cfg)
+            if rc_e != 0:
+                return rc_e
+        return 0
+
+    # Step 3: Optional automated mobile E2E for every mobile repo touched by the card.
     if args.with_e2e:
-        e2e_args = argparse.Namespace(
-            card_id=args.card_id,
-            project=args.project,
-            repo=None,
-            host=None,
-            device=args.device,
-            runtime=args.build_runtime,
-            model=args.build_model,
-            effort=args.build_effort,
-            scenario=None,
-            skip_build=False,
-            interactive=False,
-            dry_run=args.dry_run,
-        )
-        return cmd_e2e(e2e_args, cfg)
+        _run_all_e2e(skip_build=False)
 
-    print(f"[go] card {args.card_id} ready for review. Next: `run-card e2e {args.card_id}` or `run-card ship {args.card_id}`.")
-    return 0
+    if args.dry_run:
+        print(f"[dry-run] interactive lifecycle loop: [f] fix | [e] e2e | [p] pr | [i] ios | [s] ship + dev smoke | [q] quit")
+        return 0
+
+    # Step 4: Single-terminal interactive loop until shipped or quit (zero LLM tokens).
+    while True:
+        choice = input(
+            f"\n[go {args.card_id}] Next? [f] fix | [e] e2e (sim) | [i] ios (iPhone) | [p] push/PR | [s] ship | [q] quit: "
+        ).strip().lower()
+        if choice in ("q", "quit", ""):
+            print(f"[go] exiting. Resume anytime with `run-card status` or `run-card ship {args.card_id}`.")
+            return 0
+        if choice == "f":
+            fb = input("QA feedback (leave empty for interactive TUI): ").strip() or None
+            fix_args = argparse.Namespace(
+                card_id=args.card_id,
+                feedback=fb,
+                project=args.project,
+                repos=args.repos,
+                runtime=args.build_runtime,
+                model=args.build_model,
+                effort=args.build_effort,
+                interactive=(fb is None) or interactive_mode,
+                herdr=args.herdr,
+                no_push=False,
+                dry_run=False,
+            )
+            cmd_fix(fix_args, cfg)
+        elif choice == "e":
+            skip_ans = input("Skip Simulator rebuild (--skip-build)? [Y/n]: ").strip().lower()
+            _run_all_e2e(skip_build=skip_ans not in ("n", "no"))
+        elif choice == "i":
+            ios_args = argparse.Namespace(
+                card_id=args.card_id,
+                repo=",".join(mobile_repos) if mobile_repos else None,
+                host=None,
+                force_native=False,
+                no_launch=False,
+                inline=False,
+                dry_run=False,
+            )
+            cmd_ios(ios_args, cfg)
+        elif choice == "p":
+            pr_args = argparse.Namespace(
+                card_id=args.card_id,
+                project=args.project,
+                repos=args.repos,
+                ready=False,
+                dry_run=False,
+            )
+            cmd_pr(pr_args, cfg)
+        elif choice == "s":
+            ship_args = argparse.Namespace(
+                card_id=args.card_id,
+                project=args.project,
+                repos=args.repos,
+                stage="In Review",
+                note=None,
+                skip_checks=False,
+                allow_no_pr=False,
+                no_odoo=False,
+                no_engram=False,
+                keep_worktrees=False,
+                yes=False,
+                dry_run=False,
+            )
+            rc_ship = cmd_ship(ship_args, cfg)
+            if rc_ship == 0:
+                smoke_ans = input("[go] Card shipped! Run post-merge smoke check on integration branch? [Y/n]: ").strip().lower()
+                if smoke_ans not in ("n", "no"):
+                    _run_dev_smoke(cfg, target_repos)
+                print(f"[go] card {args.card_id} lifecycle complete.")
+                return 0
+        else:
+            print("Choose one of: f, e, i, p, s, q")
 
 
 def cmd_pr(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
@@ -2021,19 +2145,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to projects.yaml")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_go = sub.add_parser("go", help="End-to-end card orchestrator: (task-prompt) -> plan -> build -> Draft PR (-> optional e2e).")
+    p_go = sub.add_parser("go", help="Single-terminal end-to-end card orchestrator: (task-prompt) -> plan -> build -> e2e/fix/ios -> ship -> dev smoke.")
     p_go.add_argument("card_id")
     p_go.add_argument("--project", choices=["reckn", "nomina", "buyer"])
     p_go.add_argument("--repos", help="Comma-separated repo names")
     p_go.add_argument("--plan-runtime", default="claude-max", choices=["claude-max", "claude-pro", "agy", "opencode"])
     p_go.add_argument("--plan-model", help="Model override for planner")
     p_go.add_argument("--plan-effort", choices=["low", "medium", "high", "xhigh", "max"])
-    p_go.add_argument("--build-runtime", default="agy", choices=["agy", "opencode", "claude-max", "claude-pro"])
+    p_go.add_argument("--build-runtime", default="claude-max", choices=["agy", "opencode", "claude-max", "claude-pro"])
     p_go.add_argument("--build-model", help="Model override for builder")
     p_go.add_argument("--build-effort", choices=["low", "medium", "high", "xhigh", "max"])
-    p_go.add_argument("--interactive-build", action="store_true", help="Run builder with interactive TUI")
+    p_go.add_argument("--e2e-runtime", choices=["agy", "opencode", "claude-max", "claude-pro"], help="Runtime override for E2E (defaults to --build-runtime)")
+    p_go.add_argument("--e2e-model", help="Model override for E2E (defaults to --build-model)")
+    p_go.add_argument("--e2e-effort", choices=["low", "medium", "high", "xhigh", "max"], help="Effort override for E2E")
+    p_go.add_argument("--headless", action="store_true", help="Run builder and E2E headless instead of interactive TUI")
     p_go.add_argument("--auto", action="store_true", help="Do not pause between plan and build")
-    p_go.add_argument("--with-e2e", action="store_true", help="Run automated Mac Simulator E2E after Draft PR")
+    p_go.add_argument("--with-e2e", action="store_true", help="Run automated Mac Simulator E2E after build")
     p_go.add_argument("--device", default="iPhone 16 Pro", help="iOS Simulator name for --with-e2e")
     p_go.add_argument("--herdr", action="store_true")
     p_go.add_argument("--no-pr", action="store_true")

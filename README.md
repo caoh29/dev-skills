@@ -71,15 +71,23 @@ Mi Nómina deploys with its own repo skill (`mi-nomina/.claude/skills/deploy-pro
 
 ## 3. `run-card` Playbook (Detailed)
 
-### One-Command Flow (`go`)
-```powershell
-# Full flow from Odoo ID (only pauses for your plan approval + build confirmation)
-run-card go 3746 --plan-runtime claude-max --build-runtime agy --with-e2e
+### One-Command Flow (`go`) — Single Terminal End-to-End
+Runs every phase sequentially inside **one terminal** (each phase gets a fresh context window so tokens stay low, while you pick runtime/model/effort per phase and stay in interactive TUI by default; pass `--headless` for unattended build/E2E):
 
-# Custom models & effort per phase
-run-card go 3746 --plan-runtime claude-max --plan-model opus --plan-effort high `
-  --build-runtime claude-max --build-model sonnet --build-effort medium --auto --with-e2e
+```powershell
+# Full interactive lifecycle from Odoo ID (plan -> build -> e2e -> [f] fix / [e] e2e / [i] ios / [p] PR / [s] ship -> dev smoke)
+run-card go 3747 --with-e2e
+
+# Pick runtime, model, and effort per phase
+run-card go 3747 --plan-runtime claude-max --plan-model opus --plan-effort high `
+  --build-runtime claude-max --build-model sonnet --build-effort medium `
+  --e2e-runtime claude-max --e2e-model sonnet --e2e-effort medium --with-e2e
+
+# Unattended build & E2E (no TUI)
+run-card go 3747 --headless --auto --with-e2e
 ```
+
+Auto-adapts to the card: skips `plan` on single-prompt (XS/S) cards, skips `plan` if `decisions/<id>.md` already exists, runs `e2e` across every mobile repo the card touches (or skips E2E if backend/web only), and finishes with an optional post-merge smoke check on `dev`.
 
 ### Step A — Plan (interactive, protects product quality)
 Worktrees live at `C:\Users\crono\GIT\appxcale\.worktrees\<branch>\<repo>` so your main checkouts stay clean on `dev`/`main`/`stable` and Engram still resolves the real repo name from `cwd`.
