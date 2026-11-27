@@ -208,9 +208,9 @@ def test_build_runtime_command_variants(tmp_path):
     argv, env = rc.build_runtime_command(
         "agy", {"cmd": "agy"}, prompt, primary, [secondary], interactive=False
     )
-    assert argv[:4] == ["agy", "-p", "--mode", "auto"]
-    assert argv[4:6] == ["--add-dir", str(secondary)]
-    assert str(prompt) in argv[-1]
+    assert argv[:5] == ["agy", "--mode", "auto", "--add-dir", str(secondary)]
+    assert argv[5] == "-p"
+    assert str(prompt) in argv[6]
     assert env == {}
 
     # agy interactive
@@ -377,8 +377,9 @@ def test_build_fix_command_headless_and_interactive(tmp_path):
     argv, env = rc.build_fix_command(
         "agy", {"cmd": "agy"}, primary, [extra], dec, "RECKN-3742-category-tiles", "Fix button alignment", interactive=False
     )
-    assert argv[:4] == ["agy", "-p", "--mode", "auto"]
+    assert argv[:3] == ["agy", "--mode", "auto"]
     assert "--add-dir" in argv
+    assert argv[-2] == "-p"
     assert "Fix button alignment" in argv[-1]
     assert env == {}
 
