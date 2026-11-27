@@ -20,6 +20,15 @@ url = o.task_url(pid, task_id)
 Use the description for the problem statement and the chatter for decisions and findings
 (newest wins). Quote at most one short line; summarise the rest.
 
+### Odoo attachments
+
+Download any task attachments (images, videos, PDFs) into `<batch_dir>/assets/<id>/` instead of
+leaving planners to look them up manually:
+
+```bash
+python C:/Users/crono/GIT/dev-skills/_workflow/fetch_attachments.py <id1> <id2> --out <batch_dir>/assets
+```
+
 ## Wiki
 
 Under `<WIKI>/<wiki_client_dir>/`: `overview.md`, `index.md`, `repos.md`, `odoo-tasks.md`, and

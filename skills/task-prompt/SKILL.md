@@ -50,6 +50,9 @@ Mi Nómina cards are always SDD (repo `AGENTS.md`). Sizing rules: `references/si
    `assets/readme-template.md`, one file per card from `assets/single.md` or
    `assets/planner.md` + `assets/builder.md`, each starting with `assets/context-<project>.md`
    and `assets/rules-block.md`. Create an empty `decisions/`.
+   If any card has Odoo attachments (images, videos, PDFs), download them into
+   `<batch_dir>/assets/<id>/` via `python _workflow/fetch_attachments.py <ids...> --out <batch_dir>/assets`
+   and list the local paths in that card's prompt.
 6. Record any stale fact found while gathering per `_workflow/knowledge-routing.md`.
 
 ## Output Contract
