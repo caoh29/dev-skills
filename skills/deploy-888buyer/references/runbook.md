@@ -45,7 +45,7 @@ for R in 888buyer-backend 888buyer-web 888buyer-frontend; do
   git -C $R log --oneline --no-merges -20 origin/stable
 done
 git -C 888buyer-backend diff --name-only <deployed-sha>..origin/stable -- prisma/migrations
-ssh <t> 'sudo -iu prod bash -lc "cd ~/888buyer-backend && git rev-parse --short HEAD && git status -sb | head -1 && pm2 ls"'
+ssh <t> 'sudo -u prod -H bash -c "source ~/.nvm/nvm.sh && cd ~/888buyer-backend && git rev-parse --short HEAD && git status -sb | head -1 && pm2 ls"'
 gh -R DevSoft88Cargo/<repo> pr list --base stable --state merged --limit 20 --json number,title,mergedAt
 ```
 
@@ -100,8 +100,15 @@ to a previous release directory (propose only).
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" https://api-prod.888cargo.com/     # verify the path on first run
-ssh <t> 'sudo -iu prod pm2 ls'
+ssh <t> 'sudo -u prod -H bash -c "source ~/.nvm/nvm.sh && pm2 ls"'
 ```
+
+**Node on the VM (confirmed 2026-11-23).** nvm loads only in an interactive shell's `.bashrc`. `bash -lc`
+and plain `sudo -iu <user> <cmd>` resolved the system Node 12 while it was installed, and fail with
+`env: node: not found` once it is purged. Always `source ~/.nvm/nvm.sh` before `pm2`/`pnpm`. For
+multi-line remote scripts, pipe a heredoc into `sudo -u prod -H bash`; a quoted `-c` string gets mangled.
+For a release that changes the bind address use `pm2 restart`, never `pm2 reload`: reload fails with
+`EADDRINUSE` while the old listener is still open.
 
 ## §6 Mobile (`888buyer-frontend`)
 

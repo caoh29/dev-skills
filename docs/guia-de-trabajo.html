@@ -1,0 +1,304 @@
+<title>Guía de trabajo dev-skills</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column; a sticky index on wide screens; prompts shown as terminal-like blocks */
+:root {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --fg: #16202c;
+  --muted: #586678;
+  --line: #d9e0e8;
+  --accent: #1d5c8f;
+  --accent-soft: #e3eef7;
+  --code-bg: #eef2f6;
+  --ok: #1f7a4d;
+  --warn: #9a5b00;
+  --warn-soft: #fbf1e1;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f151c; --surface: #16202a; --fg: #e3e9ef; --muted: #98a6b5; --line: #2a3644;
+    --accent: #6fb0e3; --accent-soft: #1a2d3e; --code-bg: #1b2531; --ok: #5cc28f;
+    --warn: #e0a64a; --warn-soft: #2c2416; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f151c; --surface: #16202a; --fg: #e3e9ef; --muted: #98a6b5; --line: #2a3644;
+  --accent: #6fb0e3; --accent-soft: #1a2d3e; --code-bg: #1b2531; --ok: #5cc28f;
+  --warn: #e0a64a; --warn-soft: #2c2416; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body);
+  font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 32px 64px;
+}
+.wrap { max-width: 1080px; margin: 0 auto; display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 48px; }
+nav { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 24px); align-self: start; font-size: 14px; }
+nav p { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+nav ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+nav a { color: var(--muted); text-decoration: none; display: block; padding: 3px 8px; border-left: 2px solid var(--line); }
+nav a:hover, nav a:focus-visible { color: var(--accent); border-left-color: var(--accent); outline: none; }
+main { min-width: 0; max-width: 72ch; }
+header { margin-bottom: 40px; }
+.eyebrow { font-family: var(--font-mono); font-size: 13px; color: var(--accent); margin: 0 0 8px; }
+h1 { font-size: 2.1rem; line-height: 1.2; margin: 0 0 12px; text-wrap: balance; font-weight: 700; }
+h2 { font-size: 1.45rem; margin: 56px 0 12px; text-wrap: balance; padding-top: 8px; border-top: 1px solid var(--line); }
+h3 { font-size: 1.08rem; margin: 28px 0 8px; }
+p, li { color: var(--fg); }
+.lead { font-size: 1.1rem; color: var(--muted); margin: 0; }
+a { color: var(--accent); }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.table-wrap { overflow-x: auto; margin: 16px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; background: var(--code-bg); }
+tr:last-child td { border-bottom: 0; }
+td code { white-space: nowrap; }
+.prompt { margin: 12px 0 20px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.prompt .bar { display: flex; justify-content: space-between; gap: 12px; align-items: center; font-family: var(--font-mono); font-size: 12px; color: var(--muted); padding: 6px 12px; background: var(--code-bg); border-bottom: 1px solid var(--line); }
+.prompt .bar button { font: inherit; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+.prompt .bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.prompt pre { margin: 0; padding: 12px 14px; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
+.cwd { font-family: var(--font-mono); font-size: 13px; display: inline-block; background: var(--accent-soft); color: var(--accent); padding: 2px 8px; border-radius: 4px; }
+.note { border: 1px solid var(--line); background: var(--warn-soft); border-radius: 8px; padding: 12px 16px; margin: 16px 0; }
+.note strong { color: var(--warn); }
+.week { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 16px 0; }
+.day { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--surface); }
+.day b { display: block; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin-bottom: 4px; }
+.day span { font-size: 14px; color: var(--muted); }
+ol.steps { padding-left: 1.3em; display: grid; gap: 8px; }
+ol.steps li::marker { color: var(--accent); font-weight: 600; font-family: var(--font-mono); }
+.size { display: inline-block; font-family: var(--font-mono); font-size: 12px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+.yes { color: var(--ok); font-weight: 600; }
+@media (max-width: 820px) {
+  .wrap { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  nav { position: static; }
+  nav ol { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <nav aria-label="Índice">
+    <p>Índice</p>
+    <ol>
+      <li><a href="#mapa">Mapa de skills</a></li>
+      <li><a href="#carpeta">Dónde pararte</a></li>
+      <li><a href="#semana">La semana</a></li>
+      <li><a href="#dia">El día</a></li>
+      <li><a href="#plan-week">plan-week</a></li>
+      <li><a href="#plan-day">plan-day</a></li>
+      <li><a href="#task-prompt">task-prompt</a></li>
+      <li><a href="#sesiones">Sesiones de task</a></li>
+      <li><a href="#deploy">Despliegue</a></li>
+      <li><a href="#reuniones">Reuniones</a></li>
+      <li><a href="#tokens">Ahorro de tokens</a></li>
+      <li><a href="#fallos">Si algo falla</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header>
+      <p class="eyebrow">C:\Users\crono\GIT\dev-skills</p>
+      <h1>Guía de trabajo con dev-skills</h1>
+      <p class="lead">Cómo usar las cinco skills a lo largo de la semana en Reck'N, Mi Nómina y 888buyer: desde qué carpeta, en qué orden y qué escribir en cada mensaje.</p>
+    </header>
+
+    <section id="mapa">
+      <h2>Mapa de skills</h2>
+      <p>Cada skill cubre una etapa del board de Odoo. Todas proponen primero y esperan tu OK antes de escribir en Odoo, en la wiki o en producción.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Skill</th><th>Cuándo</th><th>Mueve en Odoo</th><th>Deja escrito</th></tr></thead>
+        <tbody>
+          <tr><td><code>plan-week</code></td><td>Domingo noche o lunes temprano</td><td>Backlog / To do / Intake → Current Sprint</td><td><code>state/&lt;p&gt;/sprint-YYYY-Www.md</code></td></tr>
+          <tr><td><code>plan-day</code></td><td>Cada mañana</td><td>Current Sprint → In Progress, y te asigna</td><td>horas de ayer, standup, <code>daily-YYYY-MM-DD.md</code></td></tr>
+          <tr><td><code>task-prompt</code></td><td>Justo después de <code>plan-day</code></td><td>Nada</td><td>batch en <code>opencode-prompts/</code></td></tr>
+          <tr><td><code>deploy-reckn</code></td><td>Cuando hay un lote en In Review</td><td>Notas en el chatter; propone pasar a Done</td><td><code>state/reckn/facts.md</code></td></tr>
+          <tr><td><code>deploy-888buyer</code></td><td>Cuando hay un lote en In Review</td><td>Notas en el chatter; propone pasar a Done</td><td><code>state/buyer/facts.md</code></td></tr>
+          <tr><td><code>/deploy-prod-nomina</code></td><td>Después del OK de Fabiola</td><td>La define esa skill</td><td>vive en el repo <code>mi-nomina</code></td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="carpeta">
+      <h2>Dónde pararte</h2>
+      <p>Las skills usan rutas absolutas, así que funcionan desde cualquier carpeta. Igual importa dónde abrís la sesión, por dos razones:</p>
+      <ul>
+        <li><strong>Engram.</strong> En una carpeta con varios repos, como <code>appxcale</code>, Engram no sabe a qué proyecto guardar y la escritura falla.</li>
+        <li><strong>Skills de un repo.</strong> Las que viven dentro de un repo, como <code>/deploy-prod-nomina</code>, solo se cargan si la sesión está abierta en ese repo.</li>
+      </ul>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Qué vas a hacer</th><th>Abrí la sesión en</th></tr></thead>
+        <tbody>
+          <tr><td>Planear la semana o el día, generar prompts</td><td><span class="cwd">C:\Users\crono\GIT\dev-skills</span></td></tr>
+          <tr><td>Crear cards desde una llamada (<code>/to-odoo</code>)</td><td><span class="cwd">C:\Users\crono\GIT\dev-skills</span> o <span class="cwd">llm-wiki</span></td></tr>
+          <tr><td>Trabajar una card (planner o builder)</td><td>El repo donde cae el cambio principal, por ejemplo <span class="cwd">appxcale\reckn-backend</span></td></tr>
+          <tr><td>Desplegar Reck'N o 888buyer</td><td><span class="cwd">C:\Users\crono\GIT\dev-skills</span> (tocan varios repos)</td></tr>
+          <tr><td>Desplegar Mi Nómina</td><td><span class="cwd">appxcale\mi-nomina</span></td></tr>
+        </tbody>
+      </table></div>
+      <div class="note"><strong>Si una card toca dos repos</strong> (por ejemplo backend + dashboard), abrí la sesión en el repo del backend. El prompt ya trae la tabla de repositorios con la rama de integración de cada uno, y el agente trabaja en el otro con su ruta absoluta.</div>
+    </section>
+
+    <section id="semana">
+      <h2>La semana</h2>
+      <p>La semana va de domingo a sábado, igual que el tag de sprint <code>YYYY-Mon-WN</code> del board.</p>
+      <div class="week">
+        <div class="day"><b>Dom / Lun</b><span><code>plan-week</code>: reparto de horas y cards del Current Sprint.</span></div>
+        <div class="day"><b>Lun – Vie</b><span><code>plan-day</code> → <code>task-prompt</code> → sesiones de cada card.</span></div>
+        <div class="day"><b>Después de cada llamada</b><span><code>/to-odoo</code> con la grabación de Fathom; las cards caen en Intake.</span></div>
+        <div class="day"><b>Con un lote listo</b><span>Una skill de deploy: staging, y producción tras tu "YES".</span></div>
+        <div class="day"><b>Viernes</b><span>Revisás lo que quedó en In Progress. El próximo <code>plan-week</code> lo toma como arrastre.</span></div>
+      </div>
+      <p>Los medios días de Mi Nómina y 888buyer no tienen día fijo. Los decidís cada semana en <code>plan-week</code>, y <code>plan-day</code> respeta ese reparto al proponer cards.</p>
+    </section>
+
+    <section id="dia">
+      <h2>El día</h2>
+      <ol class="steps">
+        <li>Si programaste el colector, a las 7:00 ya está el brief del día en <code>state/&lt;p&gt;/brief-YYYY-MM-DD.md</code>. Si no, la skill lo genera al arrancar (tarda unos segundos y no gasta tokens de LLM).</li>
+        <li>Sesión en <code>dev-skills</code> → <code>plan day</code>. Revisás el resumen de ayer, aprobás las horas y el standup, y elegís las cards de hoy.</li>
+        <li>En la misma sesión, la skill te ofrece <code>task-prompt</code> para esas cards. Aprobás la tabla y se escribe el batch.</li>
+        <li>Cerrás esa sesión. Por cada card abrís una sesión nueva en su repo y pegás el prompt (ver <a href="#sesiones">Sesiones de task</a>).</li>
+        <li>Al final del día: los PRs abiertos, las notas del chatter que te dejó cada sesión y las cards en In Review. Mañana <code>plan-day</code> lo levanta solo desde git y Odoo.</li>
+      </ol>
+    </section>
+
+    <section id="plan-week">
+      <h2>plan-week</h2>
+      <p>Arranca con el brief, el sprint de la semana pasada y tus horas cargadas. Te propone un porcentaje por proyecto con la evidencia que lo justifica y espera que lo confirmes. Después propone las cards del Current Sprint de cada proyecto y, con tu OK, las mueve.</p>
+      <h3>Qué escribir</h3>
+      <p>Solo lo que Odoo y git no saben: bloqueos que te contaron por fuera, días libres o prioridades que pidió un cliente.</p>
+      <div class="prompt"><div class="bar"><span>mínimo</span><button type="button" data-copy>Copiar</button></div><pre>plan week</pre></div>
+      <div class="prompt"><div class="bar"><span>con contexto (lo habitual)</span><button type="button" data-copy>Copiar</button></div><pre>plan week. Mi Nómina sigue bloqueada esperando feedback de Fabiola, 888buyer sin nada nuevo. El viernes tengo medio día libre. Alex pidió priorizar los fees del sales report.</pre></div>
+      <h3>Qué responder cuando pregunta</h3>
+      <ul>
+        <li>Reparto: <code>ok</code> o una corrección corta, por ejemplo <code>90 reckn / 10 buyer</code>.</li>
+        <li>Cards: <code>ok</code>, o <code>sacá la 3, agregá 3601</code>.</li>
+      </ul>
+    </section>
+
+    <section id="plan-day">
+      <h2>plan-day</h2>
+      <p>Cinco pasos en orden: resumen de ayer, horas de ayer, standup, cards de hoy y prompts. Cada paso que escribe en Odoo se detiene y espera tu OK. Si querés saltear uno, decilo.</p>
+      <h3>Qué escribir</h3>
+      <p>Lo que no se ve en git ni en Odoo: reuniones de hoy, horas disponibles, algo que trabajaste sin commitear.</p>
+      <div class="prompt"><div class="bar"><span>mínimo</span><button type="button" data-copy>Copiar</button></div><pre>plan day</pre></div>
+      <div class="prompt"><div class="bar"><span>con contexto</span><button type="button" data-copy>Copiar</button></div><pre>plan day. Ayer también estuve 1h en una llamada con Alex que no está en git. Hoy tengo 6h, reunión a las 3pm. Saltá el standup, ya lo pasé por Slack.</pre></div>
+      <div class="note"><strong>Standup:</strong> <code>daily.py</code> solo carga 15 minutos de horas en la card #1516; no publica el texto. La skill te arma el texto para pegar donde corresponda, y solo lo postea como nota en #1516 si se lo pedís.</div>
+      <div class="note"><strong>Asignación:</strong> asignarte una card reemplaza a quien ya estaba asignado. Si la card ya tiene a alguien, la skill te pregunta antes.</div>
+    </section>
+
+    <section id="task-prompt">
+      <h2>task-prompt</h2>
+      <p>Por cada card junta la card y su chatter, las páginas del cliente en la wiki, los hechos guardados en <code>state/</code> y Engram, el CLAUDE.md o AGENTS.md de cada repo y los últimos commits de la rama de integración. Clasifica el tamaño y decide qué runtime la hace:</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Tamaño</th><th>Archivos que genera</th><th>Dónde corre</th></tr></thead>
+        <tbody>
+          <tr><td><span class="size">XS</span> <span class="size">S</span></td><td>Un prompt <code>NN-&lt;id&gt;-&lt;slug&gt;.md</code> de punta a punta</td><td>OpenCode Go o Gemini</td></tr>
+          <tr><td><span class="size">M</span> <span class="size">L</span></td><td><code>…-planner.md</code> y <code>…-builder.md</code></td><td>Planner en Claude (plan, tests en RED, <code>decisions/&lt;id&gt;.md</code>); builder en OpenCode o Gemini</td></tr>
+          <tr><td><span class="size">SDD</span></td><td>Planner con el ciclo SDD completo</td><td>Claude</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Qué escribir</h3>
+      <p>Los ids de las cards. Agregá contexto solo si lo que acordaste no está en la card ni en el chatter.</p>
+      <div class="prompt"><div class="bar"><span>mínimo</span><button type="button" data-copy>Copiar</button></div><pre>task prompt 3588 3601</pre></div>
+      <div class="prompt"><div class="bar"><span>con contexto</span><button type="button" data-copy>Copiar</button></div><pre>task prompt 3588. Alex confirmó en WhatsApp que el fee se calcula sobre el subtotal sin propina; todavía no está en la card.</pre></div>
+      <p>El batch queda en <code>opencode-prompts\&lt;proyecto&gt;-YYYY-MM-DD\</code>, con un <code>README.md</code> que tiene la tabla de cards, el orden y el runtime de cada una.</p>
+    </section>
+
+    <section id="sesiones">
+      <h2>Sesiones de task</h2>
+      <p>Una card por sesión, y siempre una sesión nueva: no arrastrás el historial de la planificación, que es lo que más tokens gasta.</p>
+      <ol class="steps">
+        <li>Abrí la sesión en el repo de la card, en el runtime que dice el README.</li>
+        <li>Pegá el archivo completo del prompt. Ya incluye el contexto compartido, la rama a crear (<code>RECKN-&lt;id&gt;-&lt;slug&gt;</code>, <code>NOMINA-…</code> o <code>BUYER-…</code>), las reglas de TDD y el destino del PR.</li>
+        <li>El agente presenta su plan y se detiene. Lo revisás y das el OK. En una card M o L, el planner deja <code>decisions/&lt;id&gt;.md</code> y los tests en RED.</li>
+        <li>En una card M o L, abrí el builder en OpenCode o Gemini sobre el mismo repo y la misma rama, y pegá <code>…-builder.md</code>. El builder parte del archivo de decisiones.</li>
+        <li>Pruebas e2e si la card toca UI: Playwright para web, <code>agent-device</code> para mobile.</li>
+        <li>El PR va a <code>dev</code> en Reck'N (<code>main</code> en customer-web), a <code>main</code> en Mi Nómina y a <code>stable</code> en 888buyer, solo con tu OK. El agente no escribe en Odoo: te entrega una nota en inglés para pegar en el chatter.</li>
+      </ol>
+      <div class="prompt"><div class="bar"><span>solo si querés agregar algo al prompt</span><button type="button" data-copy>Copiar</button></div><pre>[pegás el prompt completo]
+
+Extra: hoy tengo 3h para esto. Si no entra completo, priorizá el endpoint y dejá el ajuste del dashboard para otra sesión.</pre></div>
+    </section>
+
+    <section id="deploy">
+      <h2>Despliegue</h2>
+      <p>Todas las skills de deploy siguen las mismas compuertas: chequeo solo de lectura, staging con smoke test, tu <span class="yes">YES</span> explícito para producción, health check y notas en el chatter.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Proyecto</th><th>Cómo despliega</th><th>Qué escribir</th></tr></thead>
+        <tbody>
+          <tr><td>Reck'N</td><td>Backend y dashboard: GitHub Actions al mergear <code>dev</code>→<code>staging</code>→<code>main</code>. Mobile: <code>eas-release</code> (eas build + submit).</td><td><code>deploy reckn to staging</code><br>después <code>deploy reckn to production</code></td></tr>
+          <tr><td>888buyer</td><td>Backup del SQLite, backend en la VM (pnpm, prisma, pm2), web con <code>deploy.sh</code>, mobile con <code>eas-release</code>.</td><td><code>deploy 888buyer backend and web</code></td></tr>
+          <tr><td>Mi Nómina</td><td><code>/deploy-prod-nomina</code>, en su repo.</td><td><code>/deploy-prod-nomina</code></td></tr>
+        </tbody>
+      </table></div>
+      <div class="prompt"><div class="bar"><span>Reck'N, alcance acotado</span><button type="button" data-copy>Copiar</button></div><pre>deploy reckn to staging. Solo backend y dashboard; las apps mobile van la semana que viene.</pre></div>
+      <div class="note"><strong>Antes del primer deploy de 888buyer:</strong> configurá el alias <code>fivec-vps-droplet</code> en <code>~/.ssh/config</code>, porque <code>deploy.sh</code> lo usa. Lo que el runbook marca como "verify on first run" se confirma en esa primera corrida y queda guardado en <code>state/buyer/facts.md</code>.</div>
+      <div class="note"><strong>customer-web</strong> no tiene workflow de deploy ni ramas dev/staging, así que <code>deploy-reckn</code> no lo cubre todavía.</div>
+    </section>
+
+    <section id="reuniones">
+      <h2>Reuniones</h2>
+      <p>Las llamadas son por Meet y se graban con Fathom. Las de Alex suelen estar en la cuenta <code>appxcale</code> y las de Fabiola en la cuenta <code>camilo</code>.</p>
+      <ol class="steps">
+        <li>Terminada la llamada, sesión en <code>dev-skills</code> o <code>llm-wiki</code> → <code>/to-odoo</code> con el id o el link de la grabación.</li>
+        <li>La skill compara cada punto contra el board y propone qué crear, qué anotar en cards existentes y qué parece viejo. Aprobás.</li>
+        <li>Las cards nuevas caen en Intake. Al día siguiente, <code>plan-day</code> detecta las grabaciones que no llegaron a Odoo y te lo avisa.</li>
+      </ol>
+      <div class="prompt"><div class="bar"><span>ejemplo</span><button type="button" data-copy>Copiar</button></div><pre>/to-odoo la llamada de hoy con Alex en Fathom (cuenta appxcale). Proyecto Reck'N.</pre></div>
+    </section>
+
+    <section id="tokens">
+      <h2>Ahorro de tokens</h2>
+      <ul>
+        <li><strong>Planificar es barato.</strong> El brief ya junta los datos con un script, así que la sesión de planificación solo razona.</li>
+        <li><strong>Sesiones cortas y nuevas.</strong> Planificás en una sesión y ejecutás cada card en otra; nunca todo en la misma.</li>
+        <li><strong>Claude Max para pensar.</strong> Planners, SDD y diseño van a la Max compartida o a tu Pro. Builders y cards XS/S van a OpenCode Go o Gemini.</li>
+        <li><strong>Mensajes cortos.</strong> No pegues lo que la skill ya lee de Odoo, git o la wiki. Pegá solo lo que no está escrito en ningún lado.</li>
+        <li><strong>En paralelo.</strong> Tres cards en tres runtimes distintos no compiten por el mismo límite de uso.</li>
+      </ul>
+    </section>
+
+    <section id="fallos">
+      <h2>Si algo falla</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Síntoma</th><th>Qué pasa</th><th>Qué hacés</th></tr></thead>
+        <tbody>
+          <tr><td>Engram desconectado</td><td>La skill escribe igual en <code>state/</code> con <code>engram_sync: pending</code>.</td><td>Nada. La próxima corrida sincroniza.</td></tr>
+          <tr><td>El brief tiene horas de antigüedad</td><td>La skill lo regenera.</td><td>Nada.</td></tr>
+          <tr><td>Una fuente no responde (Odoo, gh, Fathom)</td><td>El brief anota <code>source X unavailable</code> y sigue con el resto.</td><td>Revisá credenciales o red, y volvé a correr si hace falta.</td></tr>
+          <tr><td>La wiki dice una cosa y el repo otra</td><td>La skill lo marca y propone el arreglo, pero no edita la wiki.</td><td>Aprobá el cambio o hacelo vos en la wiki.</td></tr>
+          <tr><td>Una skill no aparece</td><td>La sesión se abrió antes de instalarla.</td><td>Abrí una sesión nueva. Si sigue sin aparecer, volvé a correr <code>install.ps1</code>.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Las skills se mejoran editando <code>C:\Users\crono\GIT\dev-skills\skills\&lt;nombre&gt;\SKILL.md</code> y commiteando. Como están enlazadas con junctions, Claude, OpenCode y Gemini ven el cambio en la próxima sesión.</p>
+    </section>
+  </main>
+</div>
+
+<script>
+document.querySelectorAll("[data-copy]").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    var pre = btn.closest(".prompt").querySelector("pre");
+    var done = function () { btn.textContent = "Copiado"; setTimeout(function () { btn.textContent = "Copiar"; }, 1500); };
+    var select = function () {
+      var r = document.createRange(); r.selectNodeContents(pre);
+      var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      btn.textContent = "Seleccionado";
+      setTimeout(function () { btn.textContent = "Copiar"; }, 1500);
+    };
+    try {
+      navigator.clipboard.writeText(pre.textContent).then(done, select);
+    } catch (e) { select(); }
+  });
+});
+</script>
