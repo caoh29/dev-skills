@@ -1,0 +1,1253 @@
+#!/usr/bin/env python3
+"""Minimal card runner for planner/builder prompts, worktrees, quality gates, and iOS sync.
+
+Subcommands:
+    plan  <card_id>   Prepare worktree(s) and launch interactive planner runtime.
+    build <card_id>   Run builder runtime, enforce RED-test quality gate, write report, open Draft PR.
+    check <card_id>   Run the quality gate read-only against existing worktree(s).
+    ios   <card_id>   Sync branch on the Mac builder over SSH and run minimal iOS action.
+    clean <card_id>   Remove card worktree(s) and prune affected repositories.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_CONFIG = HERE / "projects.yaml"
+
+PROJECT_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("reckn-", "reckn"),
+    ("mi-nomina-", "nomina"),
+    ("nomina-", "nomina"),
+    ("buyer-", "buyer"),
+)
+
+DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+BRANCH_LINE_RE = re.compile(r"(?im)^Branch:\s*`?([A-Za-z0-9._/-]+)`?(.*)$")
+BASE_LINE_RE = re.compile(r"(?im)^Base:\s*(.*)$")
+
+
+class CardError(RuntimeError):
+    """User-facing operational error."""
+
+
+@dataclass
+class RepoGateResult:
+    repo_name: str
+    worktree: Path
+    passed: bool
+    red_sha: str | None = None
+    commits_after_red: int = 0
+    dirty_files: list[str] = field(default_factory=list)
+    modified_red_files: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    commit_log: str = ""
+    diffstat: str = ""
+
+
+# ----------------------------------------------------------------- config & discovery
+
+def load_config(path: Path | str = DEFAULT_CONFIG) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def infer_project(batch_name: str, explicit: str | None = None) -> str:
+    if explicit:
+        return explicit
+    lower = batch_name.lower()
+    for prefix, proj in PROJECT_PREFIXES:
+        if lower.startswith(prefix):
+            return proj
+    raise CardError(f"Cannot infer project from batch folder '{batch_name}'; pass --project.")
+
+
+def _batch_sort_key(batch_dir: Path, prompt_path: Path) -> tuple[str, float, str]:
+    m = DATE_RE.search(batch_dir.name)
+    date_part = m.group(1) if m else ""
+    try:
+        mtime = prompt_path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (date_part, mtime, batch_dir.name)
+
+
+def find_card_prompt(
+    prompts_root: Path,
+    card_id: str,
+    role: str = "any",
+    project: str | None = None,
+) -> tuple[Path, Path]:
+    """Find the newest matching prompt for card_id under prompts_root.
+
+    role: 'planner', 'builder', or 'any'.
+    Returns (batch_dir, prompt_path).
+    """
+    if not prompts_root.exists():
+        raise CardError(f"prompts_root does not exist: {prompts_root}")
+
+    candidates: list[tuple[tuple[str, float, str], Path, Path]] = []
+    token = f"-{card_id}-"
+
+    for batch_dir in prompts_root.iterdir():
+        if not batch_dir.is_dir():
+            continue
+        if project:
+            try:
+                inferred = infer_project(batch_dir.name)
+            except CardError:
+                continue
+            if inferred != project:
+                continue
+
+        role_matches: list[Path] = []
+        fallback_matches: list[Path] = []
+        for p in batch_dir.iterdir():
+            if not p.is_file() or p.suffix != ".md":
+                continue
+            if token not in p.name:
+                continue
+            name = p.name
+            if role == "planner":
+                if name.endswith("-planner.md"):
+                    role_matches.append(p)
+                elif not name.endswith("-builder.md"):
+                    fallback_matches.append(p)
+            elif role == "builder":
+                if name.endswith("-builder.md"):
+                    role_matches.append(p)
+                elif not name.endswith("-planner.md"):
+                    fallback_matches.append(p)
+            else:
+                role_matches.append(p)
+
+        chosen = role_matches or fallback_matches
+        for p in chosen:
+            candidates.append((_batch_sort_key(batch_dir, p), batch_dir, p))
+
+    if not candidates:
+        raise CardError(f"No {role} prompt found for card {card_id} under {prompts_root}")
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, best_batch, best_prompt = candidates[0]
+    return best_batch, best_prompt
+
+
+def parse_decision_file(path: Path, known_repos: list[str] | None = None) -> dict[str, Any]:
+    """Parse Branch and referenced repos from decisions/<id>.md."""
+    text = path.read_text(encoding="utf-8")
+    result: dict[str, Any] = {"branch": None, "repos": []}
+
+    branch_match = BRANCH_LINE_RE.search(text)
+    branch_tail = ""
+    if branch_match:
+        result["branch"] = branch_match.group(1).strip()
+        branch_tail = branch_match.group(2)
+
+    base_match = BASE_LINE_RE.search(text)
+    base_tail = base_match.group(1) if base_match else ""
+
+    if known_repos:
+        # Strip negated clauses like "; no reckn-host-app branch" before matching repo names.
+        positive_branch = re.split(r"(?i)(?:;|,\s*)\s*no\b", branch_tail, maxsplit=1)[0]
+        header_text = f"{positive_branch}\n{base_tail}"
+        found: list[str] = []
+        for repo in known_repos:
+            if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(repo)}(?![A-Za-z0-9_-])", header_text):
+                found.append(repo)
+        result["repos"] = found
+
+    return result
+
+
+def derive_slug_from_prompt(prompt_path: Path, card_id: str) -> str:
+    stem = prompt_path.stem
+    for suffix in ("-planner", "-builder"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    marker = f"-{card_id}-"
+    if marker in stem:
+        return stem.split(marker, 1)[1]
+    if stem.startswith(f"{card_id}-"):
+        return stem[len(card_id) + 1 :]
+    return stem
+
+
+def derive_branch(
+    project_cfg: dict[str, Any],
+    card_id: str,
+    prompt_path: Path,
+    decision: dict[str, Any] | None = None,
+) -> str:
+    if decision and decision.get("branch"):
+        return str(decision["branch"])
+    slug = derive_slug_from_prompt(prompt_path, card_id)
+    prefix = (project_cfg.get("branch_prefix") or "").strip()
+    return f"{prefix}-{card_id}-{slug}" if prefix else f"{card_id}-{slug}"
+
+
+def resolve_target_repos(
+    project_cfg: dict[str, Any],
+    explicit_repos: str | None = None,
+    decision: dict[str, Any] | None = None,
+    prompt_text: str = "",
+) -> list[dict[str, Any]]:
+    repos_by_name = {r["name"]: r for r in project_cfg["repos"]}
+    all_names = list(repos_by_name.keys())
+
+    if explicit_repos:
+        names = [n.strip() for n in explicit_repos.split(",") if n.strip()]
+        unknown = [n for n in names if n not in repos_by_name]
+        if unknown:
+            raise CardError(f"Unknown repo(s): {', '.join(unknown)}. Valid: {', '.join(all_names)}")
+        return [repos_by_name[n] for n in names]
+
+    if decision and decision.get("repos"):
+        matched = [repos_by_name[n] for n in decision["repos"] if n in repos_by_name]
+        if matched:
+            return matched
+
+    # Prefer the prompt's Repositories markdown table over full-text scan to avoid boilerplate noise.
+    table_repos: list[str] = []
+    for line in prompt_text.splitlines():
+        if line.lstrip().startswith("|"):
+            for name in all_names:
+                if f"`{name}`" in line and name not in table_repos:
+                    table_repos.append(name)
+    if table_repos:
+        return [repos_by_name[n] for n in table_repos]
+
+    mentioned = [
+        name for name in all_names
+        if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", prompt_text)
+    ]
+    if mentioned:
+        return [repos_by_name[n] for n in mentioned]
+
+    return [project_cfg["repos"][0]]
+
+
+def resolve_card_branch_and_repos(
+    cfg: dict[str, Any],
+    card_id: str,
+    role: str = "any",
+    project_arg: str | None = None,
+    repos_arg: str | None = None,
+) -> tuple[str, dict[str, Any], Path, Path, dict[str, Any] | None, str, list[dict[str, Any]]]:
+    prompts_root = Path(cfg["prompts_root"])
+    batch_dir, prompt_path = find_card_prompt(prompts_root, card_id, role=role, project=project_arg)
+    project_key = infer_project(batch_dir.name, explicit=project_arg)
+    if project_key not in cfg["projects"]:
+        raise CardError(f"Unknown project '{project_key}'")
+    project_cfg = cfg["projects"][project_key]
+    known_repos = [r["name"] for r in project_cfg["repos"]]
+
+    decision_path = batch_dir / "decisions" / f"{card_id}.md"
+    decision = parse_decision_file(decision_path, known_repos=known_repos) if decision_path.exists() else None
+    branch = derive_branch(project_cfg, card_id, prompt_path, decision=decision)
+    prompt_text = prompt_path.read_text(encoding="utf-8")
+    target_repos = resolve_target_repos(
+        project_cfg, explicit_repos=repos_arg, decision=decision, prompt_text=prompt_text
+    )
+    return project_key, project_cfg, batch_dir, prompt_path, decision, branch, target_repos
+
+
+# ----------------------------------------------------------------- git & worktrees
+
+def _run(
+    cmd: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    capture: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    merged_env = os.environ.copy()
+    if env:
+        merged_env.update(env)
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=merged_env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=capture,
+        check=check,
+    )
+
+
+def _git(repo_path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return _run(["git", "-C", str(repo_path), *args], check=check)
+
+
+def worktree_path(cfg: dict[str, Any], branch: str, repo_name: str) -> Path:
+    return Path(cfg["worktrees_root"]) / branch / repo_name
+
+
+def _link_dir_junction(src: Path, dst: Path) -> None:
+    """Create a directory junction on Windows (or symlink elsewhere) without copying data."""
+    if os.name == "nt":
+        _run(["cmd", "/c", "mklink", "/J", str(dst), str(src)], check=True)
+    else:
+        dst.symlink_to(src, target_is_directory=True)
+
+
+def hydrate_worktree(repo_path: Path, wt_path: Path) -> list[str]:
+    """Copy local .env files and link local Python venvs from main checkout into a new worktree."""
+    hydrated: list[str] = []
+    for rel_env in (".env", "backend-django/.env", "frontend-web/.env"):
+        src = repo_path / rel_env
+        dst = wt_path / rel_env
+        if src.is_file() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            hydrated.append(rel_env)
+
+    for rel_venv in ("env", "venv", "backend-django/venv"):
+        src = repo_path / rel_venv
+        dst = wt_path / rel_venv
+        if src.is_dir() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            _link_dir_junction(src, dst)
+            hydrated.append(f"{rel_venv} (junction)")
+    return hydrated
+
+
+def ensure_worktree(
+    repo_cfg: dict[str, Any],
+    branch: str,
+    wt_path: Path,
+    dry_run: bool = False,
+) -> Path:
+    repo_path = Path(repo_cfg["path"])
+    integration = repo_cfg["integration_branch"]
+
+    if wt_path.exists() and (wt_path / ".git").exists():
+        print(f"[worktree] reuse {wt_path}")
+        return wt_path
+
+    # Git forbids checking out the same branch in two worktrees; reuse main checkout if already on it.
+    if repo_path.exists():
+        cur = _git(repo_path, "branch", "--show-current", check=False)
+        if cur.returncode == 0 and cur.stdout.strip() == branch:
+            print(f"[worktree] branch {branch} is already checked out at {repo_path}; reusing it")
+            return repo_path
+
+    if dry_run:
+        print(f"[dry-run] git -C {repo_path} fetch origin {integration}")
+        print(f"[dry-run] git -C {repo_path} worktree add -b {branch} {wt_path} origin/{integration}")
+        return wt_path
+
+    wt_path.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo_path, "fetch", "origin", integration)
+
+    local_ref = _git(repo_path, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False)
+    remote_ref = _git(repo_path, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}", check=False)
+
+    if local_ref.returncode == 0:
+        _git(repo_path, "worktree", "add", str(wt_path), branch)
+    elif remote_ref.returncode == 0:
+        _git(repo_path, "worktree", "add", "-b", branch, str(wt_path), f"origin/{branch}")
+    else:
+        _git(repo_path, "worktree", "add", "-b", branch, str(wt_path), f"origin/{integration}")
+
+    hydrated = hydrate_worktree(repo_path, wt_path)
+    extra = f" (hydrated: {', '.join(hydrated)})" if hydrated else ""
+    print(f"[worktree] created {wt_path} on {branch}{extra}")
+    return wt_path
+
+
+# ----------------------------------------------------------------- runtime command builder
+
+def build_runtime_command(
+    runtime_name: str,
+    runtime_cfg: dict[str, Any],
+    prompt_file: Path,
+    primary_dir: Path,
+    extra_dirs: list[Path],
+    interactive: bool,
+    resume_note: str | None = None,
+    use_herdr: bool = False,
+    herdr_available: bool | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Build (argv, env_overrides) for a configured runtime."""
+    cmd = str(runtime_cfg.get("cmd") or runtime_name)
+    raw_env = runtime_cfg.get("env") or {}
+    env_overrides = {k: os.path.expanduser(str(v)) for k, v in raw_env.items()}
+
+    prompt_arg = f"Read and follow all instructions in {prompt_file}."
+    if resume_note:
+        prompt_arg = f"{prompt_arg}\n\n{resume_note}"
+
+    add_dir_args: list[str] = []
+    for d in extra_dirs:
+        add_dir_args.extend(["--add-dir", str(d)])
+
+    if runtime_name == "agy" or cmd == "agy":
+        if interactive:
+            argv = [cmd, "-i", *add_dir_args, prompt_arg]
+        else:
+            argv = [cmd, "-p", "--mode", "auto", *add_dir_args, prompt_arg]
+    elif runtime_name == "opencode" or cmd == "opencode":
+        if interactive:
+            argv = [cmd, str(primary_dir)]
+        else:
+            argv = [cmd, "run", "--file", str(prompt_file), "--auto"]
+            if resume_note:
+                argv.append(resume_note)
+    elif runtime_name in ("claude-max", "claude-pro") or cmd == "claude":
+        if interactive:
+            argv = [cmd, *add_dir_args, prompt_arg]
+        else:
+            argv = [cmd, "-p", *add_dir_args, prompt_arg]
+    else:
+        raise CardError(f"Unsupported runtime: {runtime_name}")
+
+    if use_herdr:
+        has_herdr = herdr_available if herdr_available is not None else (shutil.which("herdr") is not None)
+        if has_herdr:
+            argv = ["herdr", *argv]
+
+    return argv, env_overrides
+
+
+# ----------------------------------------------------------------- quality gate
+
+def find_red_commit(repo_path: Path, card_id: str, branch_prefix: str = "") -> str | None:
+    """Locate the latest planner RED test commit on HEAD."""
+    proc = _git(repo_path, "log", "--format=%H\x1f%s", "-n", "100", check=False)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+
+    card_tag = f"{branch_prefix}-{card_id}" if branch_prefix else card_id
+    strict_re = re.compile(
+        rf"^test(?:\([^)]*\))?:.*\(\s*(?:{re.escape(card_tag)}|{re.escape(card_id)})\s*\)",
+        re.IGNORECASE,
+    )
+    fallback_sha: str | None = None
+
+    for line in proc.stdout.splitlines():
+        if "\x1f" not in line:
+            continue
+        sha, subject = line.split("\x1f", 1)
+        if strict_re.search(subject):
+            return sha
+        if fallback_sha is None and re.match(r"^test(?:\([^)]*\))?:", subject, re.IGNORECASE):
+            fallback_sha = sha
+
+    return fallback_sha
+
+
+def check_worktree_gate(
+    repo_name: str,
+    wt_path: Path,
+    card_id: str,
+    branch_prefix: str = "",
+) -> RepoGateResult:
+    """Run all 3 quality gate checks against a single worktree."""
+    errors: list[str] = []
+    if not wt_path.exists():
+        return RepoGateResult(
+            repo_name=repo_name,
+            worktree=wt_path,
+            passed=False,
+            errors=[f"Worktree does not exist: {wt_path}"],
+        )
+
+    status_proc = _git(wt_path, "status", "--porcelain", check=False)
+    dirty_files = [line.strip() for line in status_proc.stdout.splitlines() if line.strip()]
+    if dirty_files:
+        errors.append(f"Working tree is dirty ({len(dirty_files)} item(s))")
+
+    red_sha = find_red_commit(wt_path, card_id=card_id, branch_prefix=branch_prefix)
+    if not red_sha:
+        errors.append("No RED test commit found on branch")
+        return RepoGateResult(
+            repo_name=repo_name,
+            worktree=wt_path,
+            passed=False,
+            dirty_files=dirty_files,
+            errors=errors,
+        )
+
+    count_proc = _git(wt_path, "rev-list", "--count", f"{red_sha}..HEAD", check=False)
+    commits_after = int(count_proc.stdout.strip() or "0") if count_proc.returncode == 0 else 0
+    if commits_after < 1:
+        errors.append(f"No new commits after RED commit {red_sha[:8]}")
+
+    red_files_proc = _git(
+        wt_path, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", red_sha, check=False
+    )
+    red_files = [f.strip() for f in red_files_proc.stdout.splitlines() if f.strip()]
+
+    modified_red_files: list[str] = []
+    if red_files and commits_after >= 1:
+        mod_proc = _git(wt_path, "diff", "--name-only", f"{red_sha}..HEAD", "--", *red_files, check=False)
+        modified_red_files = [f.strip() for f in mod_proc.stdout.splitlines() if f.strip()]
+        if modified_red_files:
+            errors.append(f"RED test file(s) modified after RED commit: {', '.join(modified_red_files)}")
+
+    log_proc = _git(wt_path, "log", "--oneline", f"{red_sha}..HEAD", check=False)
+    stat_proc = _git(wt_path, "diff", "--stat", f"{red_sha}..HEAD", check=False)
+
+    return RepoGateResult(
+        repo_name=repo_name,
+        worktree=wt_path,
+        passed=not errors,
+        red_sha=red_sha,
+        commits_after_red=commits_after,
+        dirty_files=dirty_files,
+        modified_red_files=modified_red_files,
+        errors=errors,
+        commit_log=log_proc.stdout.strip(),
+        diffstat=stat_proc.stdout.strip(),
+    )
+
+
+def has_wip_in_worktrees(worktrees: list[tuple[dict[str, Any], Path]], card_id: str, branch_prefix: str) -> bool:
+    for _, wt in worktrees:
+        if not wt.exists():
+            continue
+        if _git(wt, "status", "--porcelain", check=False).stdout.strip():
+            return True
+        red_sha = find_red_commit(wt, card_id=card_id, branch_prefix=branch_prefix)
+        if red_sha:
+            cnt = _git(wt, "rev-list", "--count", f"{red_sha}..HEAD", check=False).stdout.strip()
+            if cnt.isdigit() and int(cnt) > 0:
+                return True
+    return False
+
+
+def write_report(
+    batch_dir: Path,
+    card_id: str,
+    branch: str,
+    runtime: str,
+    results: list[RepoGateResult],
+    builder_output: str,
+) -> Path:
+    reports_dir = batch_dir / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / f"{card_id}.md"
+
+    overall = "PASS" if all(r.passed for r in results) else "FAIL"
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        f"# Card {card_id} Build Report",
+        "",
+        f"- **Status:** {overall}",
+        f"- **Branch:** `{branch}`",
+        f"- **Runtime:** `{runtime}`",
+        f"- **Generated:** {now_iso}",
+        "",
+        "## Quality Gate",
+        "",
+    ]
+
+    for r in results:
+        state = "PASS" if r.passed else "FAIL"
+        lines.append(f"### {r.repo_name} — {state}")
+        lines.append(f"- Worktree: `{r.worktree}`")
+        lines.append(f"- RED commit: `{r.red_sha[:8] if r.red_sha else 'none'}`")
+        lines.append(f"- Commits after RED: {r.commits_after_red}")
+        lines.append(f"- Working tree clean: {'yes' if not r.dirty_files else 'no'}")
+        lines.append(f"- RED files untouched: {'yes' if not r.modified_red_files else 'no'}")
+        if r.errors:
+            lines.append("- Errors:")
+            for err in r.errors:
+                lines.append(f"  - {err}")
+        if r.commit_log:
+            lines.extend(["", "#### Commits", "```", r.commit_log, "```"])
+        if r.diffstat:
+            lines.extend(["", "#### Diffstat", "```", r.diffstat, "```"])
+        lines.append("")
+
+    lines.extend([
+        "## Builder Output",
+        "",
+        "```",
+        builder_output.strip() or "(no output captured)",
+        "```",
+        "",
+    ])
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
+
+
+# ----------------------------------------------------------------- iOS classifier
+
+def classify_ios_changes(changed_files: list[str], force_native: bool = False) -> str:
+    """Classify iOS build action from git diff --name-only paths."""
+    if force_native:
+        return "native"
+
+    normalized = [f.strip().replace("\\", "/").lstrip("./") for f in changed_files if f.strip()]
+    for f in normalized:
+        if (
+            f == "app.json"
+            or f.startswith("app.config.")
+            or f == "eas.json"
+            or f.startswith("ios/")
+            or f.startswith("plugins/")
+        ):
+            return "native"
+
+    for f in normalized:
+        if f in ("package.json", "pnpm-lock.yaml"):
+            return "install"
+
+    return "reload"
+
+
+# ----------------------------------------------------------------- subcommands
+
+def cmd_plan(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    _, project_cfg, _, prompt_path, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="planner", project_arg=args.project, repos_arg=args.repos
+    )
+    runtime_name = args.runtime
+    if runtime_name not in cfg.get("runtimes", {}):
+        raise CardError(f"Unknown runtime '{runtime_name}'")
+
+    wts = [
+        ensure_worktree(repo_cfg, branch, worktree_path(cfg, branch, repo_cfg["name"]), dry_run=args.dry_run)
+        for repo_cfg in target_repos
+    ]
+    primary_dir, extra_dirs = wts[0], wts[1:]
+    argv, env_overrides = build_runtime_command(
+        runtime_name=runtime_name,
+        runtime_cfg=cfg["runtimes"][runtime_name],
+        prompt_file=prompt_path,
+        primary_dir=primary_dir,
+        extra_dirs=extra_dirs,
+        interactive=True,
+        use_herdr=args.herdr,
+    )
+
+    print(f"[plan] card={args.card_id} branch={branch} prompt={prompt_path}")
+    print(f"[plan] cwd={primary_dir} cmd={' '.join(shlex.quote(a) for a in argv)}")
+    if env_overrides:
+        print(f"[plan] env={env_overrides}")
+    if args.dry_run:
+        return 0
+
+    proc = _run(argv, cwd=primary_dir, env=env_overrides, check=False, capture=False)
+    return proc.returncode
+
+
+def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    _, project_cfg, batch_dir, prompt_path, decision, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="builder", project_arg=args.project
+    )
+    decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
+    if prompt_path.name.endswith("-builder.md") and not decision_path.exists():
+        raise CardError(f"Missing decision record: {decision_path}. Run planner first.")
+
+    runtime_name = args.runtime
+    if runtime_name not in cfg.get("runtimes", {}):
+        raise CardError(f"Unknown runtime '{runtime_name}'")
+
+    repo_wts = [
+        (repo_cfg, ensure_worktree(repo_cfg, branch, worktree_path(cfg, branch, repo_cfg["name"]), dry_run=args.dry_run))
+        for repo_cfg in target_repos
+    ]
+    primary_dir = repo_wts[0][1]
+    extra_dirs = [wt for _, wt in repo_wts[1:]]
+
+    branch_prefix = (project_cfg.get("branch_prefix") or "").strip()
+    resume_note = None
+    if not args.dry_run and has_wip_in_worktrees(repo_wts, args.card_id, branch_prefix):
+        resume_note = (
+            "Resume note: this worktree already has commits after the RED commit or uncommitted changes. "
+            "Inspect `git log` and `git status` first, and continue from where the previous runtime stopped."
+        )
+
+    argv, env_overrides = build_runtime_command(
+        runtime_name=runtime_name,
+        runtime_cfg=cfg["runtimes"][runtime_name],
+        prompt_file=prompt_path,
+        primary_dir=primary_dir,
+        extra_dirs=extra_dirs,
+        interactive=args.interactive,
+        resume_note=resume_note,
+    )
+
+    print(f"[build] card={args.card_id} branch={branch} prompt={prompt_path}")
+    print(f"[build] cwd={primary_dir} cmd={' '.join(shlex.quote(a) for a in argv)}")
+    if env_overrides:
+        print(f"[build] env={env_overrides}")
+    if args.dry_run:
+        return 0
+
+    proc = _run(argv, cwd=primary_dir, env=env_overrides, check=False, capture=not args.interactive)
+    captured = ""
+    if not args.interactive:
+        captured = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
+        if captured:
+            print(captured)
+    if proc.returncode != 0:
+        print(f"[build] runtime exited with code {proc.returncode}", file=sys.stderr)
+        return proc.returncode
+
+    results = [
+        check_worktree_gate(repo_cfg["name"], wt, card_id=args.card_id, branch_prefix=branch_prefix)
+        for repo_cfg, wt in repo_wts
+    ]
+    report_path = write_report(batch_dir, args.card_id, branch, runtime_name, results, captured)
+    print(f"[build] report written to {report_path}")
+    _print_gate_results(results)
+
+    if not all(r.passed for r in results):
+        print("[build] Quality Gate FAILED. Not pushing or creating PRs.", file=sys.stderr)
+        return 1
+
+    if args.no_pr:
+        print("[build] --no-pr set; skipping push and Draft PR creation.")
+        return 0
+
+    slug = derive_slug_from_prompt(prompt_path, args.card_id)
+    pr_title = f"{branch_prefix}-{args.card_id}: {slug}" if branch_prefix else f"{args.card_id}: {slug}"
+    pr_body = f"Automated draft PR for `{branch}`.\n\n- Quality Gate: PASS\n- Report: `{report_path.name}`"
+
+    for repo_cfg, wt in repo_wts:
+        _git(wt, "push", "-u", "origin", branch)
+        existing = _run(
+            ["gh", "pr", "list", "--head", branch, "--json", "url", "--jq", ".[0].url"],
+            cwd=wt,
+            check=False,
+        )
+        if existing.returncode == 0 and existing.stdout.strip():
+            print(f"[pr] {repo_cfg['name']}: already exists ({existing.stdout.strip()})")
+            continue
+        pr_proc = _run(
+            [
+                "gh", "pr", "create", "--draft",
+                "--base", repo_cfg["pr_target"],
+                "--head", branch,
+                "--title", pr_title,
+                "--body", pr_body,
+            ],
+            cwd=wt,
+            check=False,
+        )
+        if pr_proc.returncode != 0:
+            print(f"[pr] {repo_cfg['name']}: failed: {pr_proc.stderr.strip()}", file=sys.stderr)
+            return pr_proc.returncode
+        print(f"[pr] {repo_cfg['name']}: created {pr_proc.stdout.strip()}")
+
+    return 0
+
+
+def _print_gate_results(results: list[RepoGateResult]) -> None:
+    for r in results:
+        status = "PASS" if r.passed else "FAIL"
+        print(
+            f"[gate] {r.repo_name}: {status} "
+            f"(red={r.red_sha[:8] if r.red_sha else 'none'}, commits_after={r.commits_after_red}, "
+            f"dirty={len(r.dirty_files)}, modified_red={len(r.modified_red_files)})"
+        )
+        for err in r.errors:
+            print(f"       - {err}")
+
+
+def cmd_check(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    _, project_cfg, _, _, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project
+    )
+    branch_prefix = (project_cfg.get("branch_prefix") or "").strip()
+    results = [
+        check_worktree_gate(
+            repo_cfg["name"],
+            worktree_path(cfg, branch, repo_cfg["name"]),
+            card_id=args.card_id,
+            branch_prefix=branch_prefix,
+        )
+        for repo_cfg in target_repos
+    ]
+    _print_gate_results(results)
+    return 0 if all(r.passed for r in results) else 1
+
+
+def _find_branch_for_card(cfg: dict[str, Any], card_id: str) -> tuple[str, list[str]]:
+    """Resolve branch and candidate repo names from decision/prompt, or fallback to local worktrees."""
+    try:
+        _, _, _, _, _, branch, target_repos = resolve_card_branch_and_repos(cfg, card_id, role="any")
+        return branch, [r["name"] for r in target_repos]
+    except CardError:
+        wt_root = Path(cfg["worktrees_root"])
+        if wt_root.exists():
+            for d in sorted(wt_root.iterdir(), reverse=True):
+                if d.is_dir() and (f"-{card_id}-" in d.name or d.name.startswith(f"{card_id}-")):
+                    repos = [r.name for r in d.iterdir() if r.is_dir()]
+                    return d.name, repos
+        raise CardError(f"Could not resolve branch for card {card_id} from prompts or {wt_root}")
+
+
+def resolve_ios_repos(mac_repos: dict[str, str], card_repos: list[str], repo_arg: str | None) -> list[str]:
+    """Resolve one or more target mobile repos from --repo (comma-separated) or card repos."""
+    if repo_arg:
+        selected: list[str] = []
+        for raw in repo_arg.split(","):
+            name = raw.strip()
+            if not name:
+                continue
+            if name not in mac_repos:
+                raise CardError(f"Repo '{name}' is not in mac_builder.repos: {', '.join(mac_repos)}")
+            if name not in selected:
+                selected.append(name)
+        if not selected:
+            raise CardError("No mobile repo specified")
+        return selected
+
+    mobile_matches = [r for r in card_repos if r in mac_repos]
+    if mobile_matches:
+        return mobile_matches
+    raise CardError(
+        f"No mobile repo inferred from card repos ({card_repos}). "
+        f"Pass --repo ({', '.join(mac_repos)})."
+    )
+
+
+def cmd_ios(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    mac_cfg = cfg.get("mac_builder") or {}
+    mac_repos: dict[str, str] = mac_cfg.get("repos") or {}
+    user = mac_cfg.get("user")
+    host = args.host or mac_cfg.get("host")
+    if not user or not host:
+        raise CardError("mac_builder.user and mac_builder.host must be configured in projects.yaml")
+
+    branch, card_repos = _find_branch_for_card(cfg, args.card_id)
+    selected_repos = resolve_ios_repos(mac_repos, card_repos, args.repo)
+
+    # Default: open one dedicated Windows Terminal tab per mobile repo so the caller shell stays free.
+    if not args.inline and not args.dry_run:
+        if shutil.which("wt") is None:
+            raise CardError("Windows Terminal ('wt') is not available in PATH (pass --inline to run here)")
+        script_path = Path(__file__).resolve()
+        tabs: list[tuple[str, Path, str]] = []
+        for r in selected_repos:
+            parts = [
+                f"python '{script_path}' --config '{args.config}' ios {args.card_id} --repo {r} --inline",
+            ]
+            if args.host:
+                parts.append(f"--host {args.host}")
+            if args.force_native:
+                parts.append("--force-native")
+            if args.no_launch:
+                parts.append("--no-launch")
+            tabs.append((f"ios:{r}", script_path.parent.parent, " ".join(parts)))
+        subprocess.Popen(build_wt_args(tabs))
+        print(f"[ios] opened {len(tabs)} Windows Terminal tab(s): {', '.join(t[0] for t in tabs)}")
+        return 0
+
+    for repo_name in selected_repos:
+        remote_dir = mac_repos[repo_name]
+        ssh_target = f"{user}@{host}"
+        mac_path_prefix = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
+        # Force SSH for GitHub over non-interactive SSH so macOS Keychain (-25308) is bypassed.
+        git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
+        sync_script = (
+            f"{mac_path_prefix} && "
+            f"cd {remote_dir} && "
+            f"OLD=$(git rev-parse HEAD) && "
+            f"{git_ssh} fetch origin >/dev/null && "
+            f"(git checkout {shlex.quote(branch)} >/dev/null || git checkout -b {shlex.quote(branch)} origin/{shlex.quote(branch)} >/dev/null) && "
+            f"{git_ssh} pull --ff-only origin {shlex.quote(branch)} >/dev/null && "
+            f"NEW=$(git rev-parse HEAD) && "
+            f'git diff --name-only "$OLD" "$NEW"'
+        )
+
+        print(f"[ios] target={ssh_target} repo={repo_name} ({remote_dir}) branch={branch}")
+        if args.dry_run:
+            print(f"[dry-run] tab=ios:{repo_name} ssh {ssh_target} {shlex.quote(sync_script)}")
+            if args.force_native:
+                print(
+                    f"[dry-run] action=native -> ssh {ssh_target} "
+                    f"'{mac_path_prefix} && cd {remote_dir} && pnpm install && pnpm prebuild && pnpm ios'"
+                )
+            continue
+
+        sync_proc = _run(["ssh", "-o", "BatchMode=yes", ssh_target, sync_script], check=False)
+        if sync_proc.returncode != 0:
+            print(sync_proc.stderr.strip() or sync_proc.stdout.strip(), file=sys.stderr)
+            return sync_proc.returncode
+
+        changed_files = [line.strip() for line in sync_proc.stdout.splitlines() if line.strip()]
+        action = classify_ios_changes(changed_files, force_native=args.force_native)
+        print(f"[ios] changed_files={len(changed_files)} action={action}")
+
+        if action == "native":
+            prep_proc = _run(
+                ["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_path_prefix} && cd {remote_dir} && pnpm install && pnpm prebuild"],
+                check=False,
+                capture=False,
+            )
+            if prep_proc.returncode != 0:
+                return prep_proc.returncode
+        elif action == "install":
+            install_proc = _run(
+                ["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_path_prefix} && cd {remote_dir} && pnpm install"],
+                check=False,
+                capture=False,
+            )
+            if install_proc.returncode != 0:
+                return install_proc.returncode
+        else:
+            print("[ios] JS-only change (skipping pnpm install / prebuild)")
+
+        if args.no_launch:
+            print(f"[ios] sync/{action} done (--no-launch set; reload or run `pnpm ios` in Warp)")
+            continue
+
+        # Interactive TTY so macOS keychain unlock (avoids codesign errSecInternalComponent)
+        # and Expo's iPhone device picker both work right from Windows.
+        unlock_kc = (
+            "(security show-keychain-info ~/Library/Keychains/login.keychain-db >/dev/null 2>&1 "
+            "|| security unlock-keychain ~/Library/Keychains/login.keychain-db)"
+        )
+        launch_proc = _run(
+            ["ssh", "-t", "-o", "BatchMode=yes", ssh_target, f"{mac_path_prefix} && cd {remote_dir} && {unlock_kc} && pnpm ios"],
+            check=False,
+            capture=False,
+        )
+        if launch_proc.returncode != 0:
+            return launch_proc.returncode
+    return 0
+
+
+# ----------------------------------------------------------------- local dev stack
+
+DEV_SERVICES: dict[str, dict[str, Any]] = {
+    "reckn": {
+        "default": ["api", "worker", "beat"],
+        "aliases": {
+            "backend": ["api", "worker", "beat"],
+            "all": ["api", "worker", "beat", "dashboard"],
+        },
+        "services": {
+            "api": {
+                "repo": "reckn-backend",
+                "subdir": "",
+                "docker": True,
+                "venv": r"env\Scripts\activate.ps1",
+                "migrate": "python manage.py migrate",
+                "cmd": "python manage.py runserver 0.0.0.0:8000",
+            },
+            "worker": {
+                "repo": "reckn-backend",
+                "subdir": "",
+                "docker": True,
+                "venv": r"env\Scripts\activate.ps1",
+                "cmd": "python -m celery -A Reckn worker --pool=solo --loglevel=INFO",
+            },
+            "beat": {
+                "repo": "reckn-backend",
+                "subdir": "",
+                "docker": True,
+                "venv": r"env\Scripts\activate.ps1",
+                "cmd": "python -m celery -A Reckn beat --loglevel=INFO",
+            },
+            "dashboard": {
+                "repo": "dashboard",
+                "subdir": "",
+                "docker": False,
+                "cmd": "pnpm start",
+            },
+        },
+    },
+    "nomina": {
+        "default": ["backend", "frontend"],
+        "aliases": {
+            "all": ["backend", "frontend"],
+        },
+        "services": {
+            "backend": {
+                "repo": "mi-nomina",
+                "subdir": "backend-django",
+                "docker": True,
+                "venv": r"venv\Scripts\activate.ps1",
+                "migrate": "python manage.py migrate",
+                "cmd": "python manage.py runserver",
+            },
+            "frontend": {
+                "repo": "mi-nomina",
+                "subdir": "frontend-web",
+                "docker": False,
+                "cmd": "pnpm dev",
+            },
+        },
+    },
+    "buyer": {
+        "default": ["backend", "web"],
+        "aliases": {
+            "all": ["backend", "web"],
+        },
+        "services": {
+            "backend": {
+                "repo": "888buyer-backend",
+                "subdir": "",
+                "docker": False,
+                "cmd": "pnpm dev",
+            },
+            "web": {
+                "repo": "888buyer-web",
+                "subdir": "",
+                "docker": False,
+                "cmd": "pnpm dev",
+            },
+        },
+    },
+}
+
+
+def resolve_dev_services(project: str, only_arg: str | None) -> list[str]:
+    """Expand --only tokens (supporting aliases like 'backend' or 'all') into ordered unique service names."""
+    spec = DEV_SERVICES[project]
+    if not only_arg:
+        return list(spec["default"])
+
+    aliases = spec.get("aliases", {})
+    valid = spec["services"]
+    selected: list[str] = []
+    for raw in only_arg.split(","):
+        token = raw.strip().lower()
+        if not token:
+            continue
+        expanded = aliases.get(token, [token])
+        for name in expanded:
+            if name not in valid:
+                choices = sorted(set(valid) | set(aliases))
+                raise CardError(f"Unknown service '{name}' for {project}. Valid: {', '.join(choices)}")
+            if name not in selected:
+                selected.append(name)
+    if not selected:
+        raise CardError(f"No services selected for {project}")
+    return selected
+
+
+def build_dev_launch_plan(
+    cfg: dict[str, Any],
+    project: str,
+    only_arg: str | None = None,
+    card_id: str | None = None,
+    migrate: bool = False,
+    no_docker: bool = False,
+) -> tuple[list[Path], list[tuple[str, Path, str]]]:
+    """Return (docker_dirs, [(tab_title, cwd, ps_command), ...])."""
+    services = resolve_dev_services(project, only_arg)
+    proj_cfg = cfg["projects"][project]
+    repo_paths = {r["name"]: Path(r["path"]) for r in proj_cfg["repos"]}
+
+    branch: str | None = None
+    if card_id:
+        branch, _ = _find_branch_for_card(cfg, card_id)
+
+    docker_dirs: list[Path] = []
+    tabs: list[tuple[str, Path, str]] = []
+    for svc_name in services:
+        svc = DEV_SERVICES[project]["services"][svc_name]
+        base = repo_paths[svc["repo"]]
+        if branch:
+            wt = worktree_path(cfg, branch, svc["repo"])
+            if wt.exists():
+                base = wt
+        cwd = base / svc["subdir"] if svc["subdir"] else base
+
+        if svc.get("docker") and not no_docker and cwd not in docker_dirs:
+            docker_dirs.append(cwd)
+
+        parts: list[str] = []
+        if svc.get("venv"):
+            parts.append(f". .\\{svc['venv']}")
+        if migrate and svc.get("migrate"):
+            parts.append(svc["migrate"])
+        parts.append(svc["cmd"])
+        tabs.append((f"{project}:{svc_name}", cwd, "; ".join(parts)))
+
+    return docker_dirs, tabs
+
+
+def _encode_ps_command(ps_cmd: str) -> str:
+    """UTF-16LE base64 for PowerShell -EncodedCommand (avoids wt.exe splitting on ';')."""
+    return base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
+
+
+def build_wt_args(tabs: list[tuple[str, Path, str]]) -> list[str]:
+    """Build Windows Terminal CLI args with EncodedCommand so ';' inside commands never splits tabs."""
+    wt_args: list[str] = ["wt"]
+    for idx, (title, cwd, ps_cmd) in enumerate(tabs):
+        if idx > 0:
+            wt_args.extend([";", "new-tab"])
+        wt_args.extend(
+            ["--title", title, "-d", str(cwd), "powershell", "-NoExit", "-EncodedCommand", _encode_ps_command(ps_cmd)]
+        )
+    return wt_args
+
+
+def cmd_dev(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    docker_dirs, tabs = build_dev_launch_plan(
+        cfg,
+        project=args.project,
+        only_arg=args.only,
+        card_id=args.card,
+        migrate=args.migrate,
+        no_docker=args.no_docker,
+    )
+
+    for d in docker_dirs:
+        if args.dry_run:
+            print(f"[dry-run] docker compose -f {d / 'docker-compose.yml'} up -d (cwd={d})")
+        else:
+            print(f"[dev] docker compose up -d in {d}")
+            _run(["docker", "compose", "up", "-d"], cwd=d, capture=False)
+
+    wt_args = build_wt_args(tabs)
+
+    if args.dry_run:
+        for title, cwd, ps_cmd in tabs:
+            print(f"[dry-run] tab={title} cwd={cwd} cmd={ps_cmd}")
+        return 0
+
+    if shutil.which("wt") is None:
+        raise CardError("Windows Terminal ('wt') is not available in PATH")
+    subprocess.Popen(wt_args)
+    print(f"[dev] opened {len(tabs)} Windows Terminal tab(s) for {args.project}: {', '.join(t[0] for t in tabs)}")
+    return 0
+
+
+def cmd_clean(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    branch, _ = _find_branch_for_card(cfg, args.card_id)
+    branch_dir = Path(cfg["worktrees_root"]) / branch
+    if not branch_dir.exists():
+        print(f"[clean] nothing to remove at {branch_dir}")
+        return 0
+
+    all_repos = {
+        r["name"]: Path(r["path"])
+        for proj in cfg["projects"].values()
+        for r in proj["repos"]
+    }
+
+    for wt in sorted(branch_dir.iterdir()):
+        if not wt.is_dir():
+            continue
+        main_repo = all_repos.get(wt.name)
+        if not main_repo:
+            print(f"[clean] skipping unknown repo folder {wt}")
+            continue
+        rm_args = ["worktree", "remove"]
+        if args.force:
+            rm_args.append("--force")
+        rm_args.append(str(wt))
+        if args.dry_run:
+            print(f"[dry-run] git -C {main_repo} {' '.join(rm_args)}")
+            print(f"[dry-run] git -C {main_repo} worktree prune")
+            continue
+        # Remove hydrated venv junctions safely (rmdir removes the link only, never the target venv).
+        for rel_venv in ("env", "venv", "backend-django/venv"):
+            link = wt / rel_venv
+            if link.exists():
+                if os.name == "nt":
+                    _run(["cmd", "/c", "rmdir", str(link)], check=False)
+                elif link.is_symlink():
+                    link.unlink()
+        _git(main_repo, *rm_args)
+        _git(main_repo, "worktree", "prune")
+        print(f"[clean] removed {wt}")
+
+    if not args.dry_run and branch_dir.exists() and not any(branch_dir.iterdir()):
+        branch_dir.rmdir()
+        print(f"[clean] removed empty folder {branch_dir}")
+    return 0
+
+
+# ----------------------------------------------------------------- CLI
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="run-card", description="Run planner/builder cards in isolated worktrees.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to projects.yaml")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_plan = sub.add_parser("plan", help="Prepare worktree(s) and launch interactive planner.")
+    p_plan.add_argument("card_id")
+    p_plan.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_plan.add_argument("--runtime", default="claude-max", choices=["claude-max", "claude-pro", "agy", "opencode"])
+    p_plan.add_argument("--repos", help="Comma-separated repo names")
+    p_plan.add_argument("--herdr", action="store_true", help="Launch via herdr if available")
+    p_plan.add_argument("--dry-run", action="store_true")
+
+    p_build = sub.add_parser("build", help="Run builder, enforce quality gate, write report, open Draft PR.")
+    p_build.add_argument("card_id")
+    p_build.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_build.add_argument("--runtime", default="agy", choices=["agy", "opencode", "claude-max", "claude-pro"])
+    p_build.add_argument("--interactive", action="store_true")
+    p_build.add_argument("--no-pr", action="store_true")
+    p_build.add_argument("--dry-run", action="store_true")
+
+    p_check = sub.add_parser("check", help="Run the quality gate read-only.")
+    p_check.add_argument("card_id")
+    p_check.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+
+    p_ios = sub.add_parser("ios", help="Sync branch on Mac builder and run minimal iOS build action.")
+    p_ios.add_argument("card_id")
+    p_ios.add_argument("--repo", help="Comma-separated mobile repo(s): customer-expo, reckn-host-app, 888buyer-frontend")
+    p_ios.add_argument("--host", help="Override Mac host/IP")
+    p_ios.add_argument("--force-native", action="store_true")
+    p_ios.add_argument("--no-launch", action="store_true", help="Skip interactive `pnpm ios` (sync/install/prebuild only)")
+    p_ios.add_argument("--inline", action="store_true", help="Run in current terminal instead of opening Windows Terminal tab(s)")
+    p_ios.add_argument("--dry-run", action="store_true")
+
+    p_dev = sub.add_parser("dev", help="Start local Docker + Windows Terminal tabs for selected services.")
+    p_dev.add_argument("project", choices=["reckn", "nomina", "buyer"])
+    p_dev.add_argument(
+        "--only",
+        help="Comma-separated services or aliases (e.g. reckn: api,worker,beat,dashboard,backend,all; nomina: backend,frontend,all; buyer: backend,web,all)",
+    )
+    p_dev.add_argument("--card", help="Optional card ID to run from its worktree when present")
+    p_dev.add_argument("--migrate", action="store_true", help="Run manage.py migrate before runserver")
+    p_dev.add_argument("--no-docker", action="store_true", help="Skip docker compose up -d")
+    p_dev.add_argument("--dry-run", action="store_true")
+
+    p_clean = sub.add_parser("clean", help="Remove card worktree(s) and prune repos.")
+    p_clean.add_argument("card_id")
+    p_clean.add_argument("--force", action="store_true")
+    p_clean.add_argument("--dry-run", action="store_true")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cfg = load_config(args.config)
+    handlers = {
+        "plan": cmd_plan,
+        "build": cmd_build,
+        "check": cmd_check,
+        "ios": cmd_ios,
+        "dev": cmd_dev,
+        "clean": cmd_clean,
+    }
+    try:
+        return handlers[args.command](args, cfg)
+    except CardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

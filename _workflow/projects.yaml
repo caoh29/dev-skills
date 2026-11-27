@@ -21,8 +21,30 @@ workspace_root: C:/Users/crono/GIT/appxcale
 # collect_brief.py: env LLM_WIKI wins, then this path.
 wiki_root_default: C:/Users/crono/GIT/appxcale/llm-wiki
 prompts_root: C:/Users/crono/GIT/appxcale/opencode-prompts
+worktrees_root: C:/Users/crono/GIT/appxcale/.worktrees
 # appXcale board card where llm-wiki tools/odoo-api/daily.py logs the daily standup time.
 standup_card: 1516
+
+runtimes:
+  claude-max:
+    cmd: claude
+  claude-pro:
+    cmd: claude
+    env:
+      CLAUDE_CONFIG_DIR: "~/.claude-personal"
+  agy:
+    cmd: agy
+  opencode:
+    cmd: opencode
+
+mac_builder:
+  user: appxcaleair
+  # Verified Mac LAN IP (mDNS .local does not resolve from Windows).
+  host: 192.168.40.13
+  repos:
+    customer-expo: ~/camilo/customer-expo
+    reckn-host-app: ~/camilo/reckn-host-app
+    888buyer-frontend: ~/camilo/888buyer-frontend
 
 # Stages collect_brief.py groups cards by, in board order. Matched case-insensitively
 # ("In review" on Reck'N, "In Review" elsewhere).
@@ -101,7 +123,9 @@ projects:
   nomina:
     odoo_project_id: 12
     odoo_project_name: "Mi Nomina"
-    branch_prefix: NOMINA
+    # Repo convention (mi-nomina CLAUDE.md rule 7): branches `<odoo-id>-<slug>`, commits end
+    # in `(<odoo-id>)`. No prefix. Corrected 2026-11-20 from the stale "NOMINA".
+    branch_prefix: ""
     deploy_skill: C:/Users/crono/GIT/appxcale/mi-nomina/.claude/skills/deploy-prod-nomina
     debug_skill: C:/Users/crono/GIT/appxcale/mi-nomina/.claude/skills/debug-mi-nomina
     wiki_client_dir: wiki/clients/alianpro

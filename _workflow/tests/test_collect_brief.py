@@ -121,7 +121,7 @@ def test_config_holds_the_three_agreed_projects(cfg):
     assert projects["nomina"]["odoo_project_id"] == 12  # NOT 33 (empty Alianpro board)
     assert projects["nomina"]["odoo_project_name"] == "Mi Nomina"
     assert projects["buyer"]["odoo_project_id"] == 14
-    assert {p["branch_prefix"] for p in projects.values()} == {"RECKN", "NOMINA", "BUYER"}
+    assert {p["branch_prefix"] for p in projects.values()} == {"RECKN", "", "BUYER"}  # nomina: no prefix
 
 
 def test_config_integration_branches_match_the_agreed_design(cfg):

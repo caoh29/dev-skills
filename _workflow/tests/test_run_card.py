@@ -1,0 +1,349 @@
+"""Unit tests for run_card.py."""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import run_card as rc
+
+
+# ----------------------------------------------------------------- helpers
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "chore: initial commit")
+    return repo
+
+
+# ----------------------------------------------------------------- discovery & decisions
+
+def test_find_card_prompt_picks_newest_batch_and_role(tmp_path):
+    old_batch = tmp_path / "reckn-2026-11-20"
+    new_batch = tmp_path / "reckn-2026-11-25-entertainer"
+    old_batch.mkdir()
+    new_batch.mkdir()
+
+    (old_batch / "01-3742-tiles-planner.md").write_text("old", encoding="utf-8")
+    new_planner = new_batch / "02-3742-category-tiles-planner.md"
+    new_builder = new_batch / "02-3742-category-tiles-builder.md"
+    single = new_batch / "01-3741-welcome-video.md"
+    new_planner.write_text("planner", encoding="utf-8")
+    new_builder.write_text("builder", encoding="utf-8")
+    single.write_text("single", encoding="utf-8")
+
+    batch, path = rc.find_card_prompt(tmp_path, "3742", role="planner")
+    assert batch == new_batch
+    assert path == new_planner
+
+    batch, path = rc.find_card_prompt(tmp_path, "3742", role="builder")
+    assert batch == new_batch
+    assert path == new_builder
+
+    # Single-file prompt works for both planner and builder lookups.
+    _, p_single = rc.find_card_prompt(tmp_path, "3741", role="planner")
+    _, b_single = rc.find_card_prompt(tmp_path, "3741", role="builder")
+    assert p_single == single
+    assert b_single == single
+
+
+def test_parse_decision_file_extracts_branch_and_ignores_negated_repos(tmp_path):
+    dec = tmp_path / "3742.md"
+    dec.write_text(
+        "# RECKN-3742 decision\n\n"
+        "Branch: `RECKN-3742-category-tiles` (reckn-backend, customer-expo; no reckn-host-app branch)\n"
+        "Base: reckn-backend `origin/dev` @ `f26f1390` · customer-expo `origin/dev` @ `fef09804`\n",
+        encoding="utf-8",
+    )
+    parsed = rc.parse_decision_file(
+        dec,
+        known_repos=["reckn-backend", "dashboard", "reckn-host-app", "customer-expo"],
+    )
+    assert parsed["branch"] == "RECKN-3742-category-tiles"
+    assert parsed["repos"] == ["reckn-backend", "customer-expo"]
+
+
+def test_resolve_target_repos_prefers_table_over_boilerplate():
+    project_cfg = {
+        "repos": [
+            {"name": "reckn-backend"},
+            {"name": "dashboard"},
+            {"name": "reckn-host-app"},
+            {"name": "customer-expo"},
+        ]
+    }
+    prompt_text = (
+        "| Repo | Branch |\n"
+        "|---|---|\n"
+        "| `reckn-backend` | `dev` |\n"
+        "| `customer-expo` | `dev` |\n"
+        "\n"
+        "dashboard and reckn-host-app carry pnpm-lock.yaml.\n"
+    )
+    repos = rc.resolve_target_repos(project_cfg, prompt_text=prompt_text)
+    assert [r["name"] for r in repos] == ["reckn-backend", "customer-expo"]
+
+
+def test_build_fails_loudly_when_decision_file_is_missing(tmp_path):
+    batch = tmp_path / "prompts" / "reckn-2026-11-25-entertainer"
+    batch.mkdir(parents=True)
+    (batch / "02-3742-category-tiles-builder.md").write_text("builder", encoding="utf-8")
+
+    cfg = {
+        "prompts_root": str(tmp_path / "prompts"),
+        "worktrees_root": str(tmp_path / "wt"),
+        "runtimes": {"agy": {"cmd": "agy"}},
+        "projects": {
+            "reckn": {
+                "branch_prefix": "RECKN",
+                "repos": [{"name": "reckn-backend", "path": str(tmp_path / "r"), "integration_branch": "dev", "pr_target": "dev"}],
+            }
+        },
+    }
+    args = rc.build_parser().parse_args(["build", "3742", "--dry-run"])
+    with pytest.raises(rc.CardError, match="Missing decision record"):
+        rc.cmd_build(args, cfg)
+
+
+# ----------------------------------------------------------------- quality gate
+
+def test_quality_gate_passes_when_red_files_untouched_and_tree_clean(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "test_feature.py").write_text("def test_x(): assert False\n", encoding="utf-8")
+    _git(repo, "add", "test_feature.py")
+    _git(repo, "commit", "-m", "test(core): pin feature behaviour (RECKN-3742)")
+
+    (repo / "feature.py").write_text("def x(): return True\n", encoding="utf-8")
+    _git(repo, "add", "feature.py")
+    _git(repo, "commit", "-m", "feat(core): implement feature (RECKN-3742)")
+
+    result = rc.check_worktree_gate("reckn-backend", repo, card_id="3742", branch_prefix="RECKN")
+    assert result.passed is True
+    assert result.commits_after_red == 1
+    assert result.modified_red_files == []
+    assert result.dirty_files == []
+
+
+def test_quality_gate_fails_when_red_test_file_is_modified(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "test_feature.py").write_text("def test_x(): assert False\n", encoding="utf-8")
+    _git(repo, "add", "test_feature.py")
+    _git(repo, "commit", "-m", "test(core): pin feature (RECKN-3742)")
+
+    (repo / "test_feature.py").write_text("def test_x(): assert True\n", encoding="utf-8")
+    _git(repo, "add", "test_feature.py")
+    _git(repo, "commit", "-m", "fix(core): weaken test (RECKN-3742)")
+
+    result = rc.check_worktree_gate("reckn-backend", repo, card_id="3742", branch_prefix="RECKN")
+    assert result.passed is False
+    assert result.modified_red_files == ["test_feature.py"]
+    assert any("modified after RED commit" in e for e in result.errors)
+
+
+def test_quality_gate_fails_when_working_tree_is_dirty(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "test_feature.py").write_text("def test_x(): assert False\n", encoding="utf-8")
+    _git(repo, "add", "test_feature.py")
+    _git(repo, "commit", "-m", "test(core): pin feature (RECKN-3742)")
+
+    (repo / "feature.py").write_text("def x(): return True\n", encoding="utf-8")
+    _git(repo, "add", "feature.py")
+    _git(repo, "commit", "-m", "feat(core): implement feature (RECKN-3742)")
+
+    (repo / "untracked.tmp").write_text("dirty\n", encoding="utf-8")
+
+    result = rc.check_worktree_gate("reckn-backend", repo, card_id="3742", branch_prefix="RECKN")
+    assert result.passed is False
+    assert result.dirty_files
+    assert any("dirty" in e for e in result.errors)
+
+
+# ----------------------------------------------------------------- iOS classifier
+
+@pytest.mark.parametrize(
+    "files,force_native,expected",
+    [
+        (["src/screens/Home.tsx", "assets/icon.png"], False, "reload"),
+        ([], False, "reload"),
+        (["package.json", "src/App.tsx"], False, "install"),
+        (["pnpm-lock.yaml"], False, "install"),
+        (["app.json", "package.json"], False, "native"),
+        (["app.config.ts"], False, "native"),
+        (["ios/Podfile"], False, "native"),
+        (["plugins/withCustom.js"], False, "native"),
+        (["eas.json"], False, "native"),
+        (["src/screens/Home.tsx"], True, "native"),
+    ],
+)
+def test_classify_ios_changes(files, force_native, expected):
+    assert rc.classify_ios_changes(files, force_native=force_native) == expected
+
+
+# ----------------------------------------------------------------- runtime command builder
+
+def test_build_runtime_command_variants(tmp_path):
+    prompt = tmp_path / "02-3742-builder.md"
+    primary = tmp_path / "wt" / "reckn-backend"
+    secondary = tmp_path / "wt" / "customer-expo"
+
+    # agy headless
+    argv, env = rc.build_runtime_command(
+        "agy", {"cmd": "agy"}, prompt, primary, [secondary], interactive=False
+    )
+    assert argv[:4] == ["agy", "-p", "--mode", "auto"]
+    assert argv[4:6] == ["--add-dir", str(secondary)]
+    assert str(prompt) in argv[-1]
+    assert env == {}
+
+    # agy interactive
+    argv, _ = rc.build_runtime_command(
+        "agy", {"cmd": "agy"}, prompt, primary, [], interactive=True
+    )
+    assert argv[:2] == ["agy", "-i"]
+
+    # claude-max headless
+    argv, env = rc.build_runtime_command(
+        "claude-max", {"cmd": "claude"}, prompt, primary, [secondary], interactive=False
+    )
+    assert argv[:4] == ["claude", "-p", "--add-dir", str(secondary)]
+    assert env == {}
+
+    # claude-pro expands CLAUDE_CONFIG_DIR
+    argv, env = rc.build_runtime_command(
+        "claude-pro",
+        {"cmd": "claude", "env": {"CLAUDE_CONFIG_DIR": "~/.claude-personal"}},
+        prompt,
+        primary,
+        [],
+        interactive=True,
+    )
+    assert argv[0] == "claude"
+    assert "-p" not in argv
+    assert env["CLAUDE_CONFIG_DIR"] == os.path.expanduser("~/.claude-personal")
+    assert not env["CLAUDE_CONFIG_DIR"].startswith("~")
+
+    # opencode headless & interactive
+    argv, _ = rc.build_runtime_command(
+        "opencode", {"cmd": "opencode"}, prompt, primary, [], interactive=False, resume_note="continue"
+    )
+    assert argv == ["opencode", "run", "--file", str(prompt), "--auto", "continue"]
+
+    argv, _ = rc.build_runtime_command(
+        "opencode", {"cmd": "opencode"}, prompt, primary, [], interactive=True
+    )
+    assert argv == ["opencode", str(primary)]
+
+
+def test_resolve_dev_services_defaults_and_filters():
+    assert rc.resolve_dev_services("reckn", None) == ["api", "worker", "beat"]
+    assert rc.resolve_dev_services("reckn", "backend") == ["api", "worker", "beat"]
+    assert rc.resolve_dev_services("reckn", "all") == ["api", "worker", "beat", "dashboard"]
+    assert rc.resolve_dev_services("reckn", "api,dashboard") == ["api", "dashboard"]
+    assert rc.resolve_dev_services("nomina", "backend") == ["backend"]
+    assert rc.resolve_dev_services("buyer", None) == ["backend", "web"]
+    with pytest.raises(rc.CardError):
+        rc.resolve_dev_services("reckn", "unknown-svc")
+
+
+def test_build_dev_launch_plan_respects_migrate_and_no_docker(tmp_path):
+    cfg = {
+        "worktrees_root": str(tmp_path / ".worktrees"),
+        "projects": {
+            "reckn": {
+                "repos": [
+                    {"name": "reckn-backend", "path": str(tmp_path / "reckn-backend")},
+                    {"name": "dashboard", "path": str(tmp_path / "dashboard")},
+                ]
+            }
+        },
+    }
+    docker_dirs, tabs = rc.build_dev_launch_plan(cfg, "reckn", only_arg="api,worker", migrate=True)
+    assert docker_dirs == [tmp_path / "reckn-backend"]
+    assert [t[0] for t in tabs] == ["reckn:api", "reckn:worker"]
+    assert "python manage.py migrate" in tabs[0][2]
+    assert "runserver 0.0.0.0:8000" in tabs[0][2]
+    assert "celery -A Reckn worker --pool=solo" in tabs[1][2]
+
+    docker_dirs_dash, tabs_dash = rc.build_dev_launch_plan(cfg, "reckn", only_arg="dashboard")
+    assert docker_dirs_dash == []
+    assert tabs_dash == [("reckn:dashboard", tmp_path / "dashboard", "pnpm start")]
+
+    wt_args = rc.build_wt_args(tabs)
+    # Semicolons must appear ONLY as standalone tab separators, never embedded inside command args.
+    assert wt_args.count(";") == 1
+    assert all(";" not in a for a in wt_args if a != ";")
+    assert "-EncodedCommand" in wt_args
+
+
+def test_hydrate_worktree_copies_env_and_links_venv(tmp_path):
+    main_repo = tmp_path / "main"
+    wt = tmp_path / "wt"
+    (main_repo / "env" / "Scripts").mkdir(parents=True)
+    (main_repo / "env" / "Scripts" / "python.exe").write_text("fake", encoding="utf-8")
+    (main_repo / ".env").write_text("DEBUG=1\n", encoding="utf-8")
+    wt.mkdir()
+
+    hydrated = rc.hydrate_worktree(main_repo, wt)
+    assert ".env" in hydrated
+    assert "env (junction)" in hydrated
+    assert (wt / ".env").read_text(encoding="utf-8") == "DEBUG=1\n"
+    assert (wt / "env" / "Scripts" / "python.exe").exists()
+
+
+def test_resolve_ios_repos_single_and_multi():
+    mac_repos = {
+        "customer-expo": "~/camilo/customer-expo",
+        "reckn-host-app": "~/camilo/reckn-host-app",
+        "888buyer-frontend": "~/camilo/888buyer-frontend",
+    }
+    assert rc.resolve_ios_repos(mac_repos, ["reckn-backend", "customer-expo"], None) == ["customer-expo"]
+    assert rc.resolve_ios_repos(mac_repos, ["reckn-backend", "customer-expo", "reckn-host-app"], None) == [
+        "customer-expo",
+        "reckn-host-app",
+    ]
+    assert rc.resolve_ios_repos(mac_repos, ["reckn-backend"], "reckn-host-app,customer-expo") == [
+        "reckn-host-app",
+        "customer-expo",
+    ]
+    with pytest.raises(rc.CardError):
+        rc.resolve_ios_repos(mac_repos, ["reckn-backend"], "unknown-app")
+
+
+def test_cmd_ios_spawns_wt_tabs_per_repo(monkeypatch, tmp_path):
+    cfg = {
+        "worktrees_root": str(tmp_path / ".worktrees"),
+        "mac_builder": {
+            "user": "appxcaleair",
+            "host": "192.168.40.13",
+            "repos": {"customer-expo": "~/camilo/customer-expo", "reckn-host-app": "~/camilo/reckn-host-app"},
+        },
+        "projects": {},
+    }
+    monkeypatch.setattr(rc, "_find_branch_for_card", lambda _cfg, _cid: ("RECKN-3742-category-tiles", ["customer-expo"]))
+    monkeypatch.setattr(rc.shutil, "which", lambda cmd: "wt.exe" if cmd == "wt" else None)
+    launched: list[list[str]] = []
+    monkeypatch.setattr(rc.subprocess, "Popen", lambda argv: launched.append(argv))
+
+    args = rc.build_parser().parse_args(["ios", "3742"])
+    assert rc.cmd_ios(args, cfg) == 0
+    assert len(launched) == 1
+    assert "--title" in launched[0]
+    assert "ios:customer-expo" in launched[0]
