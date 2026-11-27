@@ -1,160 +1,182 @@
 # dev-skills
 
 Personal AI-native daily workflow skills and card runner for appXcale projects (**Reck'N**, **Mi Nómina**, **888buyer**).
-Plain `SKILL.md` files that run on **Claude Code**, **Antigravity (`agy`)**, and **OpenCode**, paired with a deterministic Python runner (`run-card`) for worktrees, quality gates, local dev stacks, Mac iOS builds, and shipping.
+Plain `SKILL.md` files that run on **Claude Code**, **Antigravity (`agy`)**, and **OpenCode**, paired with deterministic Python tools (`run-card`, `test_reckn.py`, `release_check.py`, `fetch_attachments.py`) for worktrees, quality gates, local dev stacks, Mac iOS Simulator E2E (`agent-device`), physical iPhone builds, and shipping.
 
 ---
 
 ## End-to-End Lifecycle (Start to Finish)
 
 ```text
-Weekly:   plan-week
-             ↓
-Daily:    plan-day → task-prompt (writes opencode-prompts/<batch>/)
-             ↓
-Per card: run-card plan <id>         # interactive in isolated worktree → OK plan → RED tests + decisions/<id>.md
-             ↓
-          run-card build <id>        # unattended → Quality Gate (RED untouched) → push + Draft PR
-             ↓
-          run-card dev <project>     # Docker + Windows Terminal tabs for backend/web
-          run-card ios <id>          # SSH sync + minimal build + pnpm ios on Mac → iPhone 11 QA
-             ↓
-          [if QA finds issues]
-          run-card fix <id> "..."    # iterate in same worktree → auto-push to Draft PR → re-run ios
-             ↓
-          run-card ship <id>         # CI check gate → single y/N → merge PRs → pull dev → Odoo In Review → Engram → clean
-             ↓
+Weekly:     plan-week
+               ↓
+Daily:      plan-day → task-prompt (writes opencode-prompts/<batch>/ + downloads Odoo assets/)
+               ↓
+Per card:   run-card go <id> --with-e2e      # OR step-by-step below:
+              1. run-card plan <id>          # interactive in isolated worktree → OK plan → RED tests + decisions/<id>.md
+              2. run-card build <id>         # headless (or --interactive) → Quality Gate → push + Draft PR
+                 (if you iterated interactively without exiting, run `run-card pr <id>` to push + open PRs)
+              3. run-card dev <project>      # Docker + Windows Terminal tabs for local backend/web
+                 run-card e2e <id>           # Round-1 automated QA on Mac iOS Simulator via agent-device
+                 run-card ios <id>           # optional physical iPhone 11 QA on Mac (dedicated WT tab per app)
+              4. [if QA finds issues]
+                 run-card fix <id> "..."     # iterate in same worktree → auto-push to Draft PR → re-run e2e/ios
+              5. run-card ship <id>          # CI check gate → single y/N → merge PRs → pull dev → Odoo In Review → Engram → clean
+               ↓
 Post-merge: smoke-check `dev` (on complex cards, verify integration with teammates' recent merges)
-             ↓
-Release:  Staging (typically Thursday night before Friday client demos)
-          Production (biweekly / monthly / on client request) → manual QA
+               ↓
+Release:    run-card release-check --target staging   # Thursday night preflight (commits, migrations, env vars, mobile impact)
+            deploy-reckn / deploy-888buyer / deploy-prod-nomina
+            Production (biweekly / monthly / on client request) → manual QA
 ```
 
 ---
 
-## 1. Skills Reference
+## 1. Quick Command Cheat Sheet
+
+After running `./install.ps1` once, `run-card` is installed globally at `~/.local/bin/run-card.cmd` and works from **any folder** (PowerShell, `herdr`, CMD). Every subcommand supports `--dry-run`.
+
+| Command | Purpose |
+|---|---|
+| `run-card go <id>` | Full orchestrator from Odoo ID: `(task-prompt)` → `plan` → `build` → Draft PR (`--with-e2e` adds Mac Simulator E2E) |
+| `run-card plan <id>` | Create/reuse isolated worktree(s) (with `.env` + `env`/`venv` junction) and open interactive planner |
+| `run-card build <id>` | Run builder (live-streamed headless or `--interactive`), enforce RED-test Quality Gate, write report, open Draft PR(s) |
+| `run-card check <id>` | Re-run the Quality Gate read-only (clean tree, commits after RED, RED test files untouched) |
+| `run-card pr <id>` | Push existing local branch(es) and open Draft PR(s) without re-running the builder |
+| `run-card dev <project>` | Start Docker + labeled Windows Terminal tabs for local backend/web (`--only`, `--migrate`, `--card`) |
+| `run-card e2e <id>` | Automated Round-1 mobile QA: boots Mac iOS Simulator, builds branch, drives `## E2E scenario` via `agent-device`, saves screenshots |
+| `run-card ios <id>` | Sync branch on Mac Mini over SSH, run minimal `reload`/`install`/`native` step, launch `pnpm ios` in dedicated WT tab(s) |
+| `run-card fix <id> [msg]` | Iterate on QA feedback in the same worktree (headless + auto-push, or interactive if no message) |
+| `run-card ship <id>` | Verify PR CI checks, single `[y/N]` gate → ready & `--merge` PRs → pull `dev` → Odoo chatter + `In Review` → Engram → `clean` |
+| `run-card status` | Live Markdown table of all active `.worktrees/`, commits ahead, PR state, and CI checks (`--no-pr` for instant local) |
+| `run-card release-check` | Read-only Reck'N preflight (`--target staging\|prod`): commits, cards, Django migrations, new env var names, mobile impact, open PRs |
+| `run-card clean <id>` | Remove card worktree(s) cleanly (unlinks venv junctions safely, tolerates locked Windows `node_modules`) and prunes Git |
+
+---
+
+## 2. Skills Reference
 
 | Skill | When to run | What it does |
 |---|---|---|
 | `plan-week` | Sunday night / Monday morning | Proposes weekly % allocation and `Current Sprint` cards, moves approved cards in Odoo |
 | `plan-day` | Start of each workday | Recap yesterday, log hours (`log-time`), draft standup (`daily.py`), pick 1–4 cards, chain `task-prompt` |
-| `task-prompt` | After picking today's cards | Turns Odoo card IDs into a session prompt batch in `opencode-prompts/<project>-YYYY-MM-DD[-slug]/` |
+| `task-prompt` | After picking today's cards | Turns Odoo card IDs into a session prompt batch in `opencode-prompts/<project>-YYYY-MM-DD[-slug]/` and downloads Odoo attachments into `assets/` |
 | `debug-reckn` | Prod incident on Reck'N | Read-only prod investigation by default (`guard.py` blocks writes unless explicit 60-min `"fix mode"`) |
-| `deploy-reckn` | Thursday night staging / prod | Gated Reck'N release (GitHub Actions `dev → staging → main` promotions + EAS) |
+| `deploy-reckn` | Thursday night staging / prod | Gated Reck'N release (Gate 1 uses `release_check.py`; backend & dashboard via GitHub Actions promotions; mobile via EAS) |
 | `deploy-888buyer` | Staging / prod release | Gated manual 888buyer release (SQLite backup, `prisma:migrate:prod`, PM2, `deploy.sh`, EAS) |
 
 Mi Nómina deploys with its own repo skill (`mi-nomina/.claude/skills/deploy-prod-nomina`).
 
 ---
 
-## 2. `run-card` Playbook (Card Execution)
+## 3. `run-card` Playbook (Detailed)
 
-Run `./install.ps1` once to install the global `run-card` shim into `~/.local/bin` — then run `run-card ...` from **any directory** (PowerShell, `herdr`, CMD). You can also run `.\run-card.ps1 ...` directly from `C:\Users\crono\GIT\dev-skills`. Every subcommand supports `--dry-run`.
-
-### One-Command Orchestrator (`go`) & Automated Mobile E2E (`e2e`)
-Drive an entire card from its Odoo ID (auto-runs `task-prompt` if missing → interactive `plan` → `build` + Quality Gate + Draft PR → optional Mac iOS Simulator E2E via `agent-device`):
-
+### One-Command Flow (`go`)
 ```powershell
 # Full flow from Odoo ID (only pauses for your plan approval + build confirmation)
 run-card go 3746 --plan-runtime claude-max --build-runtime agy --with-e2e
 
-# Automated Round-1 mobile E2E on Mac iOS Simulator (reads `## E2E scenario` from decisions/<id>.md)
-run-card e2e 3746                                 # boot iPhone 16 Pro Sim, build branch, drive with agent-device
-run-card e2e 3746 --skip-build                    # app already running on Simulator; run agent-device QA only
-run-card e2e 3746 --device "iPhone 15 Pro"        # pick another Simulator
+# Custom models & effort per phase
+run-card go 3746 --plan-runtime claude-max --plan-model opus --plan-effort high `
+  --build-runtime claude-max --build-model sonnet --build-effort medium --auto --with-e2e
 ```
 
 ### Step A — Plan (interactive, protects product quality)
-Creates isolated git worktrees under `C:\Users\crono\GIT\appxcale\.worktrees\<branch>\<repo>` (copying `.env` and junction-linking `env`/`venv` so your main checkouts stay clean on `dev`/`main`/`stable`), then opens the native runtime with the planner prompt:
+Worktrees live at `C:\Users\crono\GIT\appxcale\.worktrees\<branch>\<repo>` so your main checkouts stay clean on `dev`/`main`/`stable` and Engram still resolves the real repo name from `cwd`.
 
 ```powershell
-.\run-card.ps1 plan 3742                       # defaults to claude-max
-.\run-card.ps1 plan 3742 --runtime claude-pro  # personal Claude Pro (~/.claude-personal)
-.\run-card.ps1 plan 3742 --runtime agy         # Antigravity interactive
-.\run-card.ps1 plan 3742 --herdr               # launch inside herdr
+run-card plan 3746                                         # defaults to claude-max
+run-card plan 3746 --runtime claude-max --model opus --effort high
+run-card plan 3746 --runtime claude-pro                    # personal Claude Pro (~/.claude-personal)
+run-card plan 3746 --runtime agy --effort high             # Antigravity interactive
+run-card plan 3746 --herdr                                 # launch inside herdr
 ```
 
-**Done when:** you approve the plan, the planner commits failing RED tests, and writes `decisions/<id>.md`.
+**Done when:** you approve the plan, the planner commits failing RED tests, and writes `decisions/<id>.md` (including `## E2E scenario` for mobile cards).
 
-### Step B — Build (unattended + Quality Gate + Draft PR)
-Runs the builder prompt in the same worktree, enforces the **mechanical Quality Gate** (working tree clean, new commits after RED, **RED test files untouched**), writes `<batch>/reports/<id>.md`, pushes the branch, and opens **Draft PR(s)** so GitHub `pr-checks` start immediately:
+### Step B — Build (unattended or TUI + Quality Gate + Draft PR)
+Runs the builder in the same worktree, enforces the **mechanical Quality Gate** (clean tree, commits after RED, **RED test files untouched**), writes `<batch>/reports/<id>.md`, pushes the branch, and opens **Draft PR(s)**:
 
 ```powershell
-.\run-card.ps1 build 3742                                                    # defaults to agy headless
-.\run-card.ps1 build 3742 --runtime claude-max --model sonnet --effort medium # Claude Max with Sonnet
-.\run-card.ps1 build 3742 --runtime claude-pro --model sonnet --effort low    # personal Claude Pro
-.\run-card.ps1 build 3742 --runtime agy --effort high                         # Antigravity with custom effort
-.\run-card.ps1 build 3742 --runtime opencode --model provider/model#variant   # OpenCode headless
-.\run-card.ps1 build 3742 --interactive                                       # watch/steer live instead of headless
-.\run-card.ps1 build 3742 --no-pr                                             # stop after local Quality Gate without pushing
-.\run-card.ps1 check 3742                                                     # re-run Quality Gate read-only anytime
-.\run-card.ps1 pr 3742                                                        # push branch(es) & open Draft PR(s) without re-running builder
-.\run-card.ps1 status                                                         # live table of active worktrees, PRs, and CI checks
-.\run-card.ps1 status --no-pr                                                 # fast local-only worktree status
+run-card build 3746                                                    # defaults to agy headless (live streaming)
+run-card build 3746 --runtime claude-max --model sonnet --effort medium
+run-card build 3746 --runtime claude-max --model opus --effort medium --interactive
+run-card build 3746 --runtime claude-pro --model sonnet --effort low   # quota fallback: auto-resumes on same worktree
+run-card build 3746 --runtime opencode --model provider/model#variant
+run-card build 3746 --no-pr                                            # stop after local Quality Gate
+run-card pr 3746                                                       # push branch & open Draft PR(s) manually
+run-card check 3746                                                    # re-run Quality Gate read-only
+run-card status                                                        # live table of active worktrees & PRs
 ```
 
-`--model` and `--effort` (`low|medium|high|xhigh|max`, for `claude`/`agy`; OpenCode uses `provider/model#variant` in `--model`) work on `plan`, `build`, and `fix`.
+`--model` and `--effort` (`low|medium|high|xhigh|max` for `claude`/`agy`; OpenCode uses `provider/model#variant` in `--model`) work on `plan`, `build`, `fix`, and `e2e`.
 
-**Quota rotation:** if a subscription runs out mid-build, re-run `build` with another `--runtime`. It detects existing WIP/commits and resumes from `decisions/<id>.md` + `git status`.
+**Quota rotation:** if a subscription hits its limit mid-build, re-run `build` with another `--runtime`. It detects existing WIP/commits and injects a resume note so the new harness continues from `decisions/<id>.md` + `git status`.
 
-### Step C — Local Backend & Mac iOS QA
+### Step C — Local Backend, Automated Simulator E2E & Physical iPhone QA
 Start only the local services you need in Windows Terminal (`wt`):
 
 ```powershell
 # Reck'N (default = backend only: docker compose + api + worker + beat; no dashboard)
-.\run-card.ps1 dev reckn
-.\run-card.ps1 dev reckn --migrate              # run manage.py migrate before runserver
-.\run-card.ps1 dev reckn --only api             # only Django runserver
-.\run-card.ps1 dev reckn --only api,dashboard   # API + dashboard
-.\run-card.ps1 dev reckn --only all             # api + worker + beat + dashboard
-.\run-card.ps1 dev reckn --card 3742            # run from card worktree when present
+run-card dev reckn
+run-card dev reckn --migrate              # run manage.py migrate before runserver
+run-card dev reckn --only api             # only Django runserver
+run-card dev reckn --only api,dashboard   # API + dashboard
+run-card dev reckn --only all             # api + worker + beat + dashboard
+run-card dev reckn --card 3746            # run from card worktree when present
 
 # Mi Nómina (default = backend + frontend)
-.\run-card.ps1 dev nomina
-.\run-card.ps1 dev nomina --only backend --migrate
+run-card dev nomina
+run-card dev nomina --only backend --migrate
 
 # 888buyer (default = backend + web; Express 5 + SQLite, no Docker)
-.\run-card.ps1 dev buyer
-.\run-card.ps1 dev buyer --only backend
+run-card dev buyer
+run-card dev buyer --only backend
 ```
 
-Sync and run iOS on the Mac Mini (`appxcaleair@192.168.40.13`) in dedicated Windows Terminal tab(s):
+Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device` (reads `## E2E scenario` from `decisions/<id>.md`, no Xcode signing or screen unlock needed, copies screenshots to `<batch>/reports/<id>-e2e/`):
 
 ```powershell
-.\run-card.ps1 ios 3742                                   # infers mobile repo(s), opens tab(s)
-.\run-card.ps1 ios 3742 --repo customer-expo              # specific mobile repo
-.\run-card.ps1 ios 3750 --repo customer-expo,reckn-host-app  # two tabs in one command
-.\run-card.ps1 ios 3742 --no-launch                       # sync + install/prebuild only (if using Warp)
-.\run-card.ps1 ios 3742 --force-native                    # force pnpm install && pnpm prebuild
-.\run-card.ps1 ios 3742 --inline                          # run in current terminal instead of new tab
+run-card e2e 3746                           # boot iPhone 16 Pro Sim, build branch, drive with agent-device
+run-card e2e 3746 --skip-build              # app already running on Simulator; run agent-device QA only
+run-card e2e 3746 --device "iPhone 15 Pro"  # pick another Simulator
+```
+
+Sync and run on your **physical iPhone 11** via the Mac Mini (`appxcaleair@192.168.40.13`) in dedicated Windows Terminal tab(s):
+
+```powershell
+run-card ios 3746                                   # infers mobile repo(s), opens tab(s)
+run-card ios 3746 --repo customer-expo              # specific mobile repo
+run-card ios 3750 --repo customer-expo,reckn-host-app  # two tabs in one command
+run-card ios 3746 --no-launch                       # sync + install/prebuild only (if using Warp)
+run-card ios 3746 --force-native                    # force pnpm install && pnpm prebuild
+run-card ios 3746 --inline                          # run in current terminal instead of new tab
 ```
 
 How `ios` chooses what to run based on `git diff`:
-- **JS/TS only (`reload`)**: skips `install`/`prebuild`, unlocks macOS keychain if needed, launches `pnpm ios`.
+- **JS/TS only (`reload`)**: skips `install`/`prebuild`, unlocks macOS Keychain if needed, launches `pnpm ios`.
 - **`package.json` / `pnpm-lock.yaml` (`install`)**: runs `pnpm install`, then `pnpm ios`.
 - **`app.json` / `app.config.*` / `plugins/` / `ios/` (`native`)**: runs `pnpm install && pnpm prebuild`, then `pnpm ios`.
 
 ### Step D — Iterate on QA Feedback (`fix`)
-If testing on the iPhone reveals issues, iterate directly on the same worktree/branch and push to the same Draft PR:
-
 ```powershell
 # Headless fix + auto-push to Draft PR branch
-.\run-card.ps1 fix 3742 "Fix tile spacing on iPhone 11 and handle empty specialty list"
+run-card fix 3746 "Fix tile spacing on iPhone 11 and handle empty specialty list"
 
 # Interactive session in the card worktree for multi-turn debugging
-.\run-card.ps1 fix 3742 --runtime claude-max --herdr
+run-card fix 3746 --runtime claude-max --herdr
 ```
 
-Then re-run `.\run-card.ps1 ios 3742` to verify on the iPhone.
+Then re-run `run-card e2e 3746` or `run-card ios 3746` to verify.
 
 ### Step E — Ship & Clean Up (`ship` / `clean`)
-When QA passes, close the entire card behind **one single `[y/N]` confirmation**:
+Closes the entire card behind **one single `[y/N]` confirmation** (blocks if 0 PRs exist or if any PR check is `FAIL`/`PENDING`):
 
 ```powershell
-.\run-card.ps1 ship 3742 --dry-run             # preview PR checks, Odoo note, stage, Engram, clean
-.\run-card.ps1 ship 3742                       # full close-out with y/N gate
-.\run-card.ps1 ship 3742 --note "Custom note"  # override auto-extracted Odoo chatter note
-.\run-card.ps1 ship 3742 --keep-worktrees      # keep worktrees if you still want them
+run-card ship 3746 --dry-run             # preview PR checks, Odoo note, stage, Engram, clean
+run-card ship 3746                       # full close-out with y/N gate
+run-card ship 3746 --note "Custom note"  # override auto-extracted Odoo chatter note
+run-card ship 3746 --keep-worktrees      # keep worktrees if you still want them
 ```
 
 What `ship` does after you confirm `y`:
@@ -162,33 +184,57 @@ What `ship` does after you confirm `y`:
 2. Marks Draft PRs ready (`gh pr ready`), merges with `--merge`, and pulls `dev`/`main`/`stable` in each local checkout.
 3. Posts the chatter note (`mt_note`, never touches `description`) and moves the Odoo card to `In Review` via `llm-wiki/tools/odoo-api/odoo.py`, with read-back.
 4. Saves a shipped decision in Engram.
-5. Removes the card's worktrees and runs `git worktree prune` (or run `.\run-card.ps1 clean 3742` manually anytime).
+5. Removes the card's worktrees and runs `git worktree prune` (or run `run-card clean 3746` anytime).
 
 ### Step F — Post-Merge Sanity Check & Releases
-- **Post-merge on `dev`:** for complex or multi-repo cards, do a quick smoke check on the merged `dev` branch to make sure nothing conflicts with recent teammate merges.
-- **Release preflight (`release-check`):** run `.\run-card.ps1 release-check --target staging` (Thursday night) or `--target prod` to get a read-only table of commits ahead, `RECKN-<id>` cards, pending Django migrations, new env var names, mobile native/config triggers (with EAS hints), and open PRs still targeting `dev`.
-- **Staging deploy (usually Thursday night):** promote `dev → staging` using `deploy-reckn` / `deploy-888buyer` / `/deploy-prod-nomina` so client demos are ready for Friday.
+- **Post-merge on `dev`:** for complex or multi-repo cards, do a quick smoke check on merged `dev` to verify integration with teammates' recent merges.
+- **Release preflight (`release-check`):**
+  ```powershell
+  run-card release-check --target staging            # Thursday night preflight
+  run-card release-check --target prod               # production release preflight
+  run-card release-check --target staging --no-fetch # instant using local refs
+  ```
+- **Staging deploy (usually Thursday night):** promote `dev → staging` via `deploy-reckn` / `deploy-888buyer` / `/deploy-prod-nomina` so Friday client demos are ready.
+  - `reckn-backend` & `dashboard`: `dev → staging → main` (GitHub Actions deploys automatically on merge).
+  - `customer-expo` & `reckn-host-app`: `dev → main` (staging TestFlight builds from `dev`; production merges `dev → main`, checks `app.config.*` + `eas.json`, runs `pnpm prebuild` → `eas build` → `eas submit`; `reckn-host-app` uses `EXPO_NO_CAPABILITIES_SYNC=1`).
 - **Production deploy (biweekly / monthly / on request):** gated release with explicit `YES`, followed by manual QA in production.
 
 ---
 
-## 3. Runtimes & Configuration
+## 4. Standalone Helper Scripts
 
-Configured in `_workflow/projects.yaml`:
-- `runtimes`: `claude-max` (company default), `claude-pro` (`CLAUDE_CONFIG_DIR=~/.claude-personal`), `agy` (Google Antigravity), `opencode`.
-- `mac_builder`: `appxcaleair@192.168.40.13` with `customer-expo`, `reckn-host-app`, `888buyer-frontend`.
-  - If the Mac's LAN IP changes via DHCP, update `mac_builder.host` in `_workflow/projects.yaml` (or pass `--host <ip>`).
-  - `run-card ios` automatically injects `/opt/homebrew/bin` into `PATH`, sets `LANG=en_US.UTF-8`, rewrites GitHub HTTPS → SSH for `fetch`/`pull` (avoids macOS Keychain `-25308`), and unlocks `login.keychain-db` interactively if locked (avoids `codesign errSecInternalComponent`).
+- **Deterministic `reckn-backend` test runner (`_workflow/test_reckn.py`):**
+  ```powershell
+  python _workflow/test_reckn.py apps.marketplace apps.orders
+  python _workflow/test_reckn.py --card 3746 apps.marketplace
+  ```
+  Checks Redis on `127.0.0.1:6379` (auto-starts `docker compose up -d` if down), acquires a per-`TEST_DATABASE_NAME` lock to prevent concurrent DB collisions, and runs `TransactionTestCase` suites last so seeds are never flushed mid-run.
+- **Odoo task attachment downloader (`_workflow/fetch_attachments.py`):**
+  ```powershell
+  python _workflow/fetch_attachments.py 3741 3742 --out C:/Users/crono/GIT/appxcale/opencode-prompts/<batch>/assets
+  ```
+  Downloads images/videos/PDFs attached to Odoo tasks into `<out>/<card_id>/` (idempotent cache + 50 MB size guard).
 
 ---
 
-## 4. Layout
+## 5. Runtimes & Mac Configuration
+
+Configured in `_workflow/projects.yaml`:
+- **`runtimes`:** `claude-max` (company default), `claude-pro` (`CLAUDE_CONFIG_DIR=~/.claude-personal`), `agy` (Google Antigravity), `opencode`.
+- **`mac_builder`:** `appxcaleair@192.168.40.13` with `customer-expo`, `reckn-host-app`, `888buyer-frontend` and `agent-device` installed globally.
+  - If the Mac's LAN IP changes via DHCP, update `mac_builder.host` in `_workflow/projects.yaml` (or pass `--host <ip>`).
+  - `run-card ios` & `e2e` automatically inject `/opt/homebrew/bin` into `PATH`, set `LANG=en_US.UTF-8`, rewrite GitHub HTTPS → SSH for `fetch`/`pull` (avoids macOS Keychain `-25308`), and unlock `login.keychain-db` interactively before `pnpm ios` (avoids `codesign errSecInternalComponent`).
+
+---
+
+## 6. Layout
 
 - `_workflow/projects.yaml` — projects, Odoo boards, repos, branches, runtimes, Mac builder.
 - `_workflow/collect_brief.py` — deterministic read-only brief → `state/<project>/brief-DATE.md`.
-- `_workflow/run_card.py` + `run-card.ps1` — card lifecycle runner (`plan`, `build`, `fix`, `check`, `dev`, `ios`, `ship`, `clean`).
-- `_workflow/test_reckn.py` — deterministic `reckn-backend` test wrapper (verifies Redis, prevents concurrent DB collisions, orders `TransactionTestCase` suites last).
-- `_workflow/fetch_attachments.py` — downloads Odoo task attachments into `<batch>/assets/<id>/`.
+- `_workflow/run_card.py` + `run-card.ps1` — card lifecycle runner (`go`, `plan`, `build`, `fix`, `check`, `pr`, `dev`, `e2e`, `ios`, `ship`, `status`, `release-check`, `clean`).
+- `_workflow/test_reckn.py` — deterministic `reckn-backend` test wrapper.
+- `_workflow/release_check.py` — read-only Reck'N staging/prod release preflight.
+- `_workflow/fetch_attachments.py` — Odoo task attachment downloader.
 - `_workflow/sync_state.md`, `knowledge-routing.md`, `odoo-writes.md` — shared protocols.
 - `state/<project>/` — sprint, daily, ops-log, and facts files (briefs are gitignored).
 - `docs/guia-de-trabajo.html` — visual Spanish workflow reference.
@@ -197,7 +243,7 @@ Odoo and Fathom access reuse the llm-wiki tools (`tools/odoo-api`, `tools/fathom
 
 ---
 
-## 5. Setup & Tests
+## 7. Setup & Tests
 
 ```powershell
 ./install.ps1 -WhatIf     # preview skill junctions + global run-card shim
