@@ -408,7 +408,7 @@ def build_runtime_command(
         if interactive:
             argv = [cmd, *model_args, *effort_args, *add_dir_args, "-i", prompt_arg]
         else:
-            argv = [cmd, "--mode", "auto", *model_args, *effort_args, *add_dir_args, "-p", prompt_arg]
+            argv = [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, *add_dir_args, "-p", prompt_arg]
     elif runtime_name == "opencode" or cmd == "opencode":
         if interactive:
             argv = [cmd, str(primary_dir)]
@@ -1334,7 +1334,7 @@ def build_fix_command(
         argv = (
             [cmd, *model_args, *effort_args, *add_dir_args, "-i", prompt_arg]
             if interactive
-            else [cmd, "--mode", "auto", *model_args, *effort_args, *add_dir_args, "-p", prompt_arg]
+            else [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, *add_dir_args, "-p", prompt_arg]
         )
     elif runtime_name == "opencode" or cmd == "opencode":
         argv = [cmd, str(primary_dir)] if interactive else [cmd, "run", *model_args, "--auto", prompt_arg]
@@ -1713,7 +1713,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     effort_args = ["--effort", args.effort] if args.effort else []
 
     if runtime_name == "agy" or cmd == "agy":
-        agent_argv = [cmd, "--mode", "auto", *model_args, *effort_args, "-p", e2e_prompt]
+        agent_argv = [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, "-p", e2e_prompt]
     elif runtime_name == "opencode" or cmd == "opencode":
         agent_argv = [cmd, "run", *model_args, "--auto", e2e_prompt]
     else:
