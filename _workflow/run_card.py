@@ -1691,7 +1691,18 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         f"{git_ssh} fetch origin >/dev/null && "
         f"(git checkout {shlex.quote(branch)} >/dev/null || git checkout -b {shlex.quote(branch)} origin/{shlex.quote(branch)} >/dev/null) && "
         f"{git_ssh} pull --ff-only origin {shlex.quote(branch)} >/dev/null && "
-        f"npx expo run:ios --device {sim_q}"
+        f"CI=1 npx expo run:ios --device {sim_q} --no-bundler > /tmp/e2e-{args.card_id}/build.log 2>&1; "
+        f"BUILD_RC=$?; "
+        f"if [ $BUILD_RC -ne 0 ] && ! grep -q 'Build Succeeded' /tmp/e2e-{args.card_id}/build.log; then "
+        f"  tail -n 40 /tmp/e2e-{args.card_id}/build.log; exit $BUILD_RC; "
+        f"fi"
+    )
+    metro_cmd = (
+        f"{mac_env} && cd {remote_dir} && "
+        f"if ! lsof -iTCP:8081 -sTCP:LISTEN >/dev/null 2>&1; then "
+        f"  nohup npx expo start --dev-client --port 8081 >/tmp/e2e-{args.card_id}/metro.log 2>&1 </dev/null & "
+        f"  sleep 3; "
+        f"fi"
     )
 
     e2e_prompt = build_e2e_prompt(args.card_id, branch, repo_name, ssh_target, args.device, scenario, evidence_dir)
@@ -1722,6 +1733,9 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if prep_proc.returncode != 0:
             print(f"[e2e] simulator build failed (exit {prep_proc.returncode})", file=sys.stderr)
             return prep_proc.returncode
+
+    print(f"[e2e] ensuring Metro bundler is running on {ssh_target}:8081...")
+    _run(["ssh", "-o", "BatchMode=yes", ssh_target, metro_cmd], check=False, capture=True)
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
     merged_env = os.environ.copy()
