@@ -1263,6 +1263,119 @@ def _sync_local_integration(repo_cfg: dict[str, Any], branch: str) -> str:
     return f"fetched only (checked out on '{cur}')"
 
 
+def build_fix_command(
+    runtime_name: str,
+    runtime_cfg: dict[str, Any],
+    primary_dir: Path,
+    extra_dirs: list[Path],
+    decision_path: Path,
+    branch: str,
+    feedback: str | None,
+    interactive: bool,
+    use_herdr: bool = False,
+    herdr_available: bool | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Build (argv, env_overrides) for a QA iteration session on an existing card worktree."""
+    cmd = str(runtime_cfg.get("cmd") or runtime_name)
+    raw_env = runtime_cfg.get("env") or {}
+    env_overrides = {k: os.path.expanduser(str(v)) for k, v in raw_env.items()}
+
+    add_dir_args: list[str] = []
+    for d in extra_dirs:
+        add_dir_args.extend(["--add-dir", str(d)])
+
+    dec_ref = f"Context: {decision_path}. " if decision_path.exists() else ""
+    if feedback:
+        prompt_arg = (
+            f"QA iteration on branch {branch}. {dec_ref}"
+            f"Apply this feedback, add/update tests as needed, run repo checks, and commit cleanly: {feedback}"
+        )
+    else:
+        prompt_arg = (
+            f"QA iteration on branch {branch}. {dec_ref}"
+            f"Inspect git log and git status, then wait for Camilo's QA feedback."
+        )
+
+    if runtime_name == "agy" or cmd == "agy":
+        argv = [cmd, "-i", *add_dir_args, prompt_arg] if interactive else [cmd, "-p", "--mode", "auto", *add_dir_args, prompt_arg]
+    elif runtime_name == "opencode" or cmd == "opencode":
+        argv = [cmd, str(primary_dir)] if interactive else [cmd, "run", "--auto", prompt_arg]
+    elif runtime_name in ("claude-max", "claude-pro") or cmd == "claude":
+        argv = [cmd, *add_dir_args, prompt_arg] if interactive else [cmd, "-p", *add_dir_args, prompt_arg]
+    else:
+        raise CardError(f"Unsupported runtime: {runtime_name}")
+
+    if use_herdr:
+        has_herdr = herdr_available if herdr_available is not None else (shutil.which("herdr") is not None)
+        if has_herdr:
+            argv = ["herdr", *argv]
+
+    return argv, env_overrides
+
+
+def cmd_fix(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    _, _, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project, repos_arg=args.repos
+    )
+    runtime_name = args.runtime
+    if runtime_name not in cfg.get("runtimes", {}):
+        raise CardError(f"Unknown runtime '{runtime_name}'")
+
+    wts = [
+        ensure_worktree(repo_cfg, branch, worktree_path(cfg, branch, repo_cfg["name"]), dry_run=args.dry_run)
+        for repo_cfg in target_repos
+    ]
+    primary_dir, extra_dirs = wts[0], wts[1:]
+    decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
+    interactive = args.interactive or not args.feedback
+
+    argv, env_overrides = build_fix_command(
+        runtime_name=runtime_name,
+        runtime_cfg=cfg["runtimes"][runtime_name],
+        primary_dir=primary_dir,
+        extra_dirs=extra_dirs,
+        decision_path=decision_path,
+        branch=branch,
+        feedback=args.feedback,
+        interactive=interactive,
+        use_herdr=args.herdr,
+    )
+
+    print(f"[fix] card={args.card_id} branch={branch} mode={'interactive' if interactive else 'headless'} runtime={runtime_name}")
+    print(f"[fix] cwd={primary_dir} cmd={' '.join(shlex.quote(a) for a in argv)}")
+    if env_overrides:
+        print(f"[fix] env={env_overrides}")
+    if args.dry_run:
+        return 0
+
+    before_shas = {
+        repo_cfg["name"]: _git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
+        for repo_cfg, wt in zip(target_repos, wts)
+    }
+
+    proc = _run(argv, cwd=primary_dir, env=env_overrides, check=False, capture=False)
+    if proc.returncode != 0:
+        return proc.returncode
+
+    if args.no_push or interactive:
+        return 0
+
+    for repo_cfg, wt in zip(target_repos, wts):
+        after_sha = _git(wt, "rev-parse", "HEAD", check=False).stdout.strip()
+        dirty = _git(wt, "status", "--porcelain", check=False).stdout.strip()
+        if dirty:
+            print(f"[fix] {repo_cfg['name']}: working tree dirty; skipping auto-push.", file=sys.stderr)
+            continue
+        if after_sha and after_sha != before_shas.get(repo_cfg["name"]):
+            push = _git(wt, "push", "origin", branch, check=False)
+            if push.returncode != 0:
+                print(f"[fix] {repo_cfg['name']}: push failed: {push.stderr.strip()}", file=sys.stderr)
+                return push.returncode
+            print(f"[fix] {repo_cfg['name']}: pushed new commit(s) to {branch}")
+
+    return 0
+
+
 def cmd_ship(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     _, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
         cfg, args.card_id, role="any", project_arg=args.project, repos_arg=args.repos
@@ -1474,6 +1587,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--no-docker", action="store_true", help="Skip docker compose up -d")
     p_dev.add_argument("--dry-run", action="store_true")
 
+    p_fix = sub.add_parser("fix", help="Iterate on QA feedback in the card worktree and push updates to the Draft PR.")
+    p_fix.add_argument("card_id")
+    p_fix.add_argument("feedback", nargs="?", help="Optional QA feedback (omit to open an interactive session)")
+    p_fix.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_fix.add_argument("--repos", help="Comma-separated repo names")
+    p_fix.add_argument("--runtime", default="agy", choices=["agy", "claude-max", "claude-pro", "opencode"])
+    p_fix.add_argument("--interactive", action="store_true", help="Force interactive session even with feedback")
+    p_fix.add_argument("--herdr", action="store_true", help="Launch via herdr if available")
+    p_fix.add_argument("--no-push", action="store_true", help="Do not auto-push after headless fix")
+    p_fix.add_argument("--dry-run", action="store_true")
+
     p_ship = sub.add_parser("ship", help="Verify PR checks, merge PRs, pull local integration, update Odoo, save Engram, clean worktrees.")
     p_ship.add_argument("card_id")
     p_ship.add_argument("--project", choices=["reckn", "nomina", "buyer"])
@@ -1502,6 +1626,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "plan": cmd_plan,
         "build": cmd_build,
+        "fix": cmd_fix,
         "check": cmd_check,
         "ios": cmd_ios,
         "dev": cmd_dev,

@@ -367,3 +367,31 @@ def test_extract_and_format_ship_note(tmp_path):
 
     explicit = rc.extract_ship_note("3742", "RECKN-3742-category-tiles", [], batch_dir=tmp_path, explicit_note="Custom note")
     assert explicit == "Custom note"
+
+
+def test_build_fix_command_headless_and_interactive(tmp_path):
+    primary = tmp_path / "reckn-backend"
+    extra = tmp_path / "customer-expo"
+    dec = tmp_path / "decisions" / "3742.md"
+
+    argv, env = rc.build_fix_command(
+        "agy", {"cmd": "agy"}, primary, [extra], dec, "RECKN-3742-category-tiles", "Fix button alignment", interactive=False
+    )
+    assert argv[:4] == ["agy", "-p", "--mode", "auto"]
+    assert "--add-dir" in argv
+    assert "Fix button alignment" in argv[-1]
+    assert env == {}
+
+    argv_int, env_pro = rc.build_fix_command(
+        "claude-pro",
+        {"cmd": "claude", "env": {"CLAUDE_CONFIG_DIR": "~/.claude-personal"}},
+        primary,
+        [],
+        dec,
+        "RECKN-3742-category-tiles",
+        None,
+        interactive=True,
+    )
+    assert argv_int[0] == "claude"
+    assert "-p" not in argv_int
+    assert env_pro["CLAUDE_CONFIG_DIR"].endswith(".claude-personal")
