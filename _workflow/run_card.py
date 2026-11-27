@@ -1471,6 +1471,14 @@ def cmd_ship(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     print(f"  - Engram: save shipped decision (project={target_repos[0]['name']})")
     print(f"  - Worktrees: {'keep' if args.keep_worktrees else 'clean'}")
 
+    if not pr_urls and not args.allow_no_pr:
+        print(
+            f"error: no PRs found for branch {branch}. "
+            f"Push and open PRs first (e.g. `run-card pr {args.card_id}`), or pass --allow-no-pr.",
+            file=sys.stderr,
+        )
+        return 1
+
     if blocked:
         print("error: PR checks are not green (pass --skip-checks to override).", file=sys.stderr)
         return 1
@@ -1607,6 +1615,61 @@ def cmd_status(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
+def cmd_pr(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    """Push existing card branch(es) and open Draft PR(s) without re-running the builder."""
+    _, project_cfg, _, prompt_path, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project, repos_arg=args.repos
+    )
+    branch_prefix = (project_cfg.get("branch_prefix") or "").strip()
+    slug = derive_slug_from_prompt(prompt_path, args.card_id)
+    pr_title = f"{branch_prefix}-{args.card_id}: {slug}" if branch_prefix else f"{args.card_id}: {slug}"
+
+    for repo_cfg in target_repos:
+        repo_path = Path(repo_cfg["path"])
+        wt = worktree_path(cfg, branch, repo_cfg["name"])
+        git_dir = wt if (wt.exists() and (wt / ".git").exists()) else repo_path
+
+        # Verify the branch actually exists in this repo before pushing.
+        ref = _git(git_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False)
+        if ref.returncode != 0:
+            print(f"[pr] {repo_cfg['name']}: branch {branch} not found locally; skipping.")
+            continue
+
+        if args.dry_run:
+            print(f"[dry-run] git -C {git_dir} push -u origin {branch}")
+            print(f"[dry-run] gh pr create --draft --base {repo_cfg['pr_target']} --head {branch} --title {shlex.quote(pr_title)}")
+            continue
+
+        push = _git(git_dir, "push", "-u", "origin", branch, check=False)
+        if push.returncode != 0:
+            print(f"[pr] {repo_cfg['name']}: push failed: {push.stderr.strip()}", file=sys.stderr)
+            return push.returncode
+        print(f"[pr] {repo_cfg['name']}: pushed {branch}")
+
+        existing = _run(["gh", "pr", "view", branch, "--json", "url"], cwd=git_dir, check=False)
+        if existing.returncode == 0 and existing.stdout.strip():
+            print(f"[pr] {repo_cfg['name']}: PR already exists ({existing.stdout.strip()})")
+            continue
+
+        pr_body = f"Card `{args.card_id}` (`{branch}`).\n"
+        create_args = [
+            "gh", "pr", "create",
+            "--base", repo_cfg["pr_target"],
+            "--head", branch,
+            "--title", pr_title,
+            "--body", pr_body,
+        ]
+        if not args.ready:
+            create_args.insert(3, "--draft")
+        pr_proc = _run(create_args, cwd=git_dir, check=False)
+        if pr_proc.returncode != 0:
+            print(f"[pr] {repo_cfg['name']}: failed: {pr_proc.stderr.strip()}", file=sys.stderr)
+            return pr_proc.returncode
+        print(f"[pr] {repo_cfg['name']}: created {pr_proc.stdout.strip()}")
+
+    return 0
+
+
 def cmd_clean(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     branch, _ = _find_branch_for_card(cfg, args.card_id)
     branch_dir = Path(cfg["worktrees_root"]) / branch
@@ -1643,9 +1706,17 @@ def cmd_clean(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                     _run(["cmd", "/c", "rmdir", str(link)], check=False)
                 elif link.is_symlink():
                     link.unlink()
-        _git(main_repo, *rm_args)
-        _git(main_repo, "worktree", "prune")
-        print(f"[clean] removed {wt}")
+        rm_proc = _git(main_repo, *rm_args, check=False)
+        _git(main_repo, "worktree", "prune", check=False)
+        if rm_proc.returncode == 0:
+            print(f"[clean] removed {wt}")
+        else:
+            err = (rm_proc.stderr or rm_proc.stdout).strip()
+            print(
+                f"[clean] warning: could not fully remove {wt} (git exit {rm_proc.returncode}: {err or 'likely locked node_modules or open terminal'}). "
+                f"Git metadata pruned; delete folder manually once terminals close.",
+                file=sys.stderr,
+            )
 
     if not args.dry_run and branch_dir.exists() and not any(branch_dir.iterdir()):
         branch_dir.rmdir()
@@ -1717,6 +1788,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("--no-push", action="store_true", help="Do not auto-push after headless fix")
     p_fix.add_argument("--dry-run", action="store_true")
 
+    p_pr = sub.add_parser("pr", help="Push existing card branch(es) and open Draft PR(s) without re-running builder.")
+    p_pr.add_argument("card_id")
+    p_pr.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_pr.add_argument("--repos", help="Comma-separated repo names")
+    p_pr.add_argument("--ready", action="store_true", help="Open PRs as ready instead of Draft")
+    p_pr.add_argument("--dry-run", action="store_true")
+
     p_ship = sub.add_parser("ship", help="Verify PR checks, merge PRs, pull local integration, update Odoo, save Engram, clean worktrees.")
     p_ship.add_argument("card_id")
     p_ship.add_argument("--project", choices=["reckn", "nomina", "buyer"])
@@ -1724,6 +1802,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship.add_argument("--stage", default="In Review", help="Target Odoo stage (default: In Review)")
     p_ship.add_argument("--note", help="Override Odoo chatter note text")
     p_ship.add_argument("--skip-checks", action="store_true", help="Allow merge even if checks are pending/failing")
+    p_ship.add_argument("--allow-no-pr", action="store_true", help="Allow shipping even if no PRs exist for the branch")
     p_ship.add_argument("--no-odoo", action="store_true", help="Skip Odoo chatter + stage move")
     p_ship.add_argument("--no-engram", action="store_true", help="Skip Engram save")
     p_ship.add_argument("--keep-worktrees", action="store_true", help="Do not clean worktrees after shipping")
@@ -1756,6 +1835,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": cmd_check,
         "ios": cmd_ios,
         "dev": cmd_dev,
+        "pr": cmd_pr,
         "ship": cmd_ship,
         "status": cmd_status,
         "clean": cmd_clean,

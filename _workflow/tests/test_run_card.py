@@ -442,3 +442,39 @@ def test_collect_worktree_status_lists_active_worktrees(tmp_path):
     assert rows[0]["repo"] == "reckn-backend"
     assert rows[0]["dirty"] == 1
     assert rows[0]["pr"] == "-"
+
+
+def test_cmd_ship_blocks_when_no_prs_exist(monkeypatch, tmp_path):
+    repo_dir = tmp_path / "reckn-backend"
+    repo_dir.mkdir()
+    cfg = {
+        "worktrees_root": str(tmp_path / ".worktrees"),
+        "projects": {
+            "reckn": {
+                "odoo_project_id": 2,
+                "odoo_project_name": "Reck'N",
+                "branch_prefix": "RECKN",
+                "repos": [{"name": "reckn-backend", "path": str(repo_dir), "integration_branch": "dev", "pr_target": "dev"}],
+            }
+        },
+    }
+    monkeypatch.setattr(
+        rc,
+        "resolve_card_branch_and_repos",
+        lambda *_a, **_kw: (
+            "reckn",
+            cfg["projects"]["reckn"],
+            tmp_path,
+            tmp_path / "03-3745-builder.md",
+            None,
+            "RECKN-3745-booking-chats",
+            cfg["projects"]["reckn"]["repos"],
+        ),
+    )
+    monkeypatch.setattr(
+        rc,
+        "_run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no pull requests found"),
+    )
+    args = rc.build_parser().parse_args(["ship", "3745", "--yes"])
+    assert rc.cmd_ship(args, cfg) == 1
