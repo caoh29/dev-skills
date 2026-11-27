@@ -1615,6 +1615,247 @@ def cmd_status(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
+def extract_e2e_scenario(decision_path: Path) -> str | None:
+    """Extract the `## E2E scenario` section body from decisions/<id>.md, if present."""
+    if not decision_path.exists():
+        return None
+    text = decision_path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"(?im)^##\s*E2E\s+scenario\s*\n+(.+?)(?=\n##\s|\Z)", text, re.DOTALL)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    return body or None
+
+
+def build_e2e_prompt(
+    card_id: str,
+    branch: str,
+    repo_name: str,
+    ssh_target: str,
+    simulator: str,
+    scenario: str,
+    evidence_dir: Path,
+) -> str:
+    remote_tmp = f"/tmp/e2e-{card_id}"
+    return (
+        f"You are running automated mobile E2E QA for card {card_id} ({branch}, repo {repo_name}) "
+        f"on the Mac iOS Simulator '{simulator}' over SSH ({ssh_target}).\n\n"
+        f"## E2E Scenario (from decisions/{card_id}.md)\n{scenario}\n\n"
+        f"## Instructions\n"
+        f"1. Run all agent-device commands on the Mac via:\n"
+        f"   ssh -o BatchMode=yes {ssh_target} 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; agent-device ...'\n"
+        f"2. Discover the installed app id if needed (`agent-device apps`), then `agent-device open <app> --foreground`.\n"
+        f"3. Execute every step in the E2E scenario using `press`/`fill`/`scroll` with `--settle`, verifying named expectations with `wait text`, `is`, `get`, or `find text ... exists`.\n"
+        f"4. Capture key screenshots on the Mac into {remote_tmp}/ and copy them to `{evidence_dir}` via `scp`.\n"
+        f"5. Always finish with `agent-device close`.\n"
+        f"6. End your response with a clear verdict line: `E2E VERDICT: PASS` or `E2E VERDICT: FAIL` plus bullet evidence of each step.\n"
+    )
+
+
+def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    mac_cfg = cfg.get("mac_builder") or {}
+    mac_repos: dict[str, str] = mac_cfg.get("repos") or {}
+    user = mac_cfg.get("user")
+    host = args.host or mac_cfg.get("host")
+    if not user or not host:
+        raise CardError("mac_builder.user and mac_builder.host must be configured in projects.yaml")
+
+    _, _, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project
+    )
+    selected_repos = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)
+    repo_name = selected_repos[0]
+    remote_dir = mac_repos[repo_name]
+    ssh_target = f"{user}@{host}"
+
+    decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
+    scenario = (args.scenario or "").strip() or extract_e2e_scenario(decision_path)
+    if not scenario:
+        raise CardError(
+            f"No E2E scenario found in {decision_path}. Pass --scenario '...' or add `## E2E scenario` to the decision record."
+        )
+
+    runtime_name = args.runtime
+    if runtime_name not in cfg.get("runtimes", {}):
+        raise CardError(f"Unknown runtime '{runtime_name}'")
+
+    evidence_dir = batch_dir / "reports" / f"{args.card_id}-e2e"
+    mac_env = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
+    git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
+    sim_q = shlex.quote(args.device)
+    prep_cmd = (
+        f"{mac_env} && "
+        f"mkdir -p /tmp/e2e-{args.card_id} && "
+        f"(xcrun simctl boot {sim_q} >/dev/null 2>&1 || true) && "
+        f"cd {remote_dir} && "
+        f"{git_ssh} fetch origin >/dev/null && "
+        f"(git checkout {shlex.quote(branch)} >/dev/null || git checkout -b {shlex.quote(branch)} origin/{shlex.quote(branch)} >/dev/null) && "
+        f"{git_ssh} pull --ff-only origin {shlex.quote(branch)} >/dev/null && "
+        f"npx expo run:ios --device {sim_q}"
+    )
+
+    e2e_prompt = build_e2e_prompt(args.card_id, branch, repo_name, ssh_target, args.device, scenario, evidence_dir)
+    rt_cfg = cfg["runtimes"][runtime_name]
+    cmd = str(rt_cfg.get("cmd") or runtime_name)
+    env_overrides = {k: os.path.expanduser(str(v)) for k, v in (rt_cfg.get("env") or {}).items()}
+    model_args = ["--model", args.model] if args.model else []
+    effort_args = ["--effort", args.effort] if args.effort else []
+
+    if runtime_name == "agy" or cmd == "agy":
+        agent_argv = [cmd, "-p", "--mode", "auto", *model_args, *effort_args, e2e_prompt]
+    elif runtime_name == "opencode" or cmd == "opencode":
+        agent_argv = [cmd, "run", *model_args, "--auto", e2e_prompt]
+    else:
+        agent_argv = [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, e2e_prompt]
+
+    print(f"[e2e] card={args.card_id} repo={repo_name} simulator='{args.device}' target={ssh_target} runtime={runtime_name}")
+    if args.dry_run:
+        if not args.skip_build:
+            print(f"[dry-run] prep: ssh {ssh_target} {shlex.quote(prep_cmd)}")
+        print(f"[dry-run] agent: {' '.join(shlex.quote(a) for a in agent_argv[:-1])} <e2e_prompt>")
+        print(f"[dry-run] evidence -> {evidence_dir}")
+        return 0
+
+    if not args.skip_build:
+        print(f"[e2e] booting simulator '{args.device}', syncing {branch}, and building {repo_name}...")
+        prep_proc = _run(["ssh", "-o", "BatchMode=yes", ssh_target, prep_cmd], check=False, capture=False)
+        if prep_proc.returncode != 0:
+            print(f"[e2e] simulator build failed (exit {prep_proc.returncode})", file=sys.stderr)
+            return prep_proc.returncode
+
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    merged_env = os.environ.copy()
+    merged_env.update(env_overrides)
+    chunks: list[str] = []
+    with subprocess.Popen(
+        agent_argv,
+        cwd=str(Path(__file__).resolve().parent.parent),
+        env=merged_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    ) as child:
+        assert child.stdout is not None
+        for line in child.stdout:
+            print(line, end="", flush=True)
+            chunks.append(line)
+        rc_code = child.wait()
+
+    report_file = batch_dir / "reports" / f"{args.card_id}-e2e.md"
+    report_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file.write_text(
+        f"# Card {args.card_id} E2E Report\n\n- **Repo:** `{repo_name}`\n- **Simulator:** `{args.device}`\n"
+        f"- **Runtime:** `{runtime_name}`\n- **Evidence dir:** `{evidence_dir}`\n\n## Output\n\n```\n"
+        f"{''.join(chunks).strip()}\n```\n",
+        encoding="utf-8",
+    )
+    print(f"[e2e] report written to {report_file}")
+    return rc_code
+
+
+def _try_find_prompt(prompts_root: Path, card_id: str, role: str, project: str | None) -> tuple[Path, Path] | None:
+    try:
+        return find_card_prompt(prompts_root, card_id, role=role, project=project)
+    except CardError:
+        return None
+
+
+def cmd_go(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    """Orchestrate full card lifecycle from an Odoo ID: (task-prompt) -> plan -> build -> Draft PR (-> e2e)."""
+    prompts_root = Path(cfg["prompts_root"])
+    found = _try_find_prompt(prompts_root, args.card_id, role="any", project=args.project)
+
+    if not found:
+        print(f"[go] no prompt found for card {args.card_id} under {prompts_root}; launching task-prompt first...")
+        tp_rt = args.plan_runtime
+        if tp_rt not in cfg.get("runtimes", {}):
+            raise CardError(f"Unknown runtime '{tp_rt}'")
+        rt_cfg = cfg["runtimes"][tp_rt]
+        cmd = str(rt_cfg.get("cmd") or tp_rt)
+        env_overrides = {k: os.path.expanduser(str(v)) for k, v in (rt_cfg.get("env") or {}).items()}
+        tp_prompt = (
+            f"Run the task-prompt skill for Odoo card {args.card_id}. "
+            f"Download any Odoo attachments with _workflow/fetch_attachments.py into assets/."
+        )
+        tp_argv = [cmd, tp_prompt] if cmd == "claude" else [cmd, "-i", tp_prompt]
+        if args.dry_run:
+            print(f"[dry-run] task-prompt: {' '.join(shlex.quote(a) for a in tp_argv)}")
+            return 0
+        tp_proc = _run(tp_argv, cwd=Path(__file__).resolve().parent.parent, env=env_overrides, check=False, capture=False)
+        if tp_proc.returncode != 0:
+            return tp_proc.returncode
+        found = _try_find_prompt(prompts_root, args.card_id, role="any", project=args.project)
+        if not found:
+            raise CardError(f"task-prompt finished but no prompt file for card {args.card_id} was found under {prompts_root}")
+
+    # Step 1: Plan (interactive human gate for M/L/SDD planner prompts).
+    batch_dir, _ = found
+    has_planner = _try_find_prompt(prompts_root, args.card_id, role="planner", project=args.project) is not None
+    if has_planner:
+        plan_args = argparse.Namespace(
+            card_id=args.card_id,
+            project=args.project,
+            runtime=args.plan_runtime,
+            model=args.plan_model,
+            effort=args.plan_effort,
+            repos=args.repos,
+            herdr=args.herdr,
+            dry_run=args.dry_run,
+        )
+        rc_plan = cmd_plan(plan_args, cfg)
+        if rc_plan != 0:
+            return rc_plan
+
+        decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
+        if not args.dry_run and not decision_path.exists():
+            print(f"[go] stopped: {decision_path} was not created during planning.", file=sys.stderr)
+            return 1
+
+    if not args.dry_run and not args.auto:
+        ans = input(f"Plan ready for card {args.card_id}. Launch builder + Quality Gate + Draft PR now? [y/N]: ").strip().lower()
+        if ans not in ("y", "yes"):
+            print(f"[go] paused before build. Run `run-card build {args.card_id}` when ready.")
+            return 0
+
+    # Step 2: Build + Quality Gate + Draft PR.
+    build_args = argparse.Namespace(
+        card_id=args.card_id,
+        project=args.project,
+        runtime=args.build_runtime,
+        model=args.build_model,
+        effort=args.build_effort,
+        interactive=args.interactive_build,
+        no_pr=args.no_pr,
+        dry_run=args.dry_run,
+    )
+    rc_build = cmd_build(build_args, cfg)
+    if rc_build != 0:
+        return rc_build
+
+    # Step 3: Optional automated mobile E2E on Mac iOS Simulator.
+    if args.with_e2e:
+        e2e_args = argparse.Namespace(
+            card_id=args.card_id,
+            project=args.project,
+            repo=None,
+            host=None,
+            device=args.device,
+            runtime=args.build_runtime,
+            model=args.build_model,
+            effort=args.build_effort,
+            scenario=None,
+            skip_build=False,
+            dry_run=args.dry_run,
+        )
+        return cmd_e2e(e2e_args, cfg)
+
+    print(f"[go] card {args.card_id} ready for review. Next: `run-card e2e {args.card_id}` or `run-card ship {args.card_id}`.")
+    return 0
+
+
 def cmd_pr(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     """Push existing card branch(es) and open Draft PR(s) without re-running the builder."""
     _, project_cfg, _, prompt_path, _, branch, target_repos = resolve_card_branch_and_repos(
@@ -1731,6 +1972,37 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to projects.yaml")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_go = sub.add_parser("go", help="End-to-end card orchestrator: (task-prompt) -> plan -> build -> Draft PR (-> optional e2e).")
+    p_go.add_argument("card_id")
+    p_go.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_go.add_argument("--repos", help="Comma-separated repo names")
+    p_go.add_argument("--plan-runtime", default="claude-max", choices=["claude-max", "claude-pro", "agy", "opencode"])
+    p_go.add_argument("--plan-model", help="Model override for planner")
+    p_go.add_argument("--plan-effort", choices=["low", "medium", "high", "xhigh", "max"])
+    p_go.add_argument("--build-runtime", default="agy", choices=["agy", "opencode", "claude-max", "claude-pro"])
+    p_go.add_argument("--build-model", help="Model override for builder")
+    p_go.add_argument("--build-effort", choices=["low", "medium", "high", "xhigh", "max"])
+    p_go.add_argument("--interactive-build", action="store_true", help="Run builder with interactive TUI")
+    p_go.add_argument("--auto", action="store_true", help="Do not pause between plan and build")
+    p_go.add_argument("--with-e2e", action="store_true", help="Run automated Mac Simulator E2E after Draft PR")
+    p_go.add_argument("--device", default="iPhone 16 Pro", help="iOS Simulator name for --with-e2e")
+    p_go.add_argument("--herdr", action="store_true")
+    p_go.add_argument("--no-pr", action="store_true")
+    p_go.add_argument("--dry-run", action="store_true")
+
+    p_e2e = sub.add_parser("e2e", help="Run automated mobile E2E QA via agent-device on the Mac iOS Simulator.")
+    p_e2e.add_argument("card_id")
+    p_e2e.add_argument("--project", choices=["reckn", "nomina", "buyer"])
+    p_e2e.add_argument("--repo", help="Mobile repo (customer-expo, reckn-host-app, 888buyer-frontend)")
+    p_e2e.add_argument("--host", help="Override Mac host/IP")
+    p_e2e.add_argument("--device", default="iPhone 16 Pro", help="iOS Simulator device name (default: iPhone 16 Pro)")
+    p_e2e.add_argument("--runtime", default="agy", choices=["agy", "claude-max", "claude-pro", "opencode"])
+    p_e2e.add_argument("--model", help="Override model for QA agent")
+    p_e2e.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+    p_e2e.add_argument("--scenario", help="Override E2E scenario instead of reading decisions/<id>.md")
+    p_e2e.add_argument("--skip-build", action="store_true", help="Skip Simulator sync/build (app already running)")
+    p_e2e.add_argument("--dry-run", action="store_true")
+
     p_plan = sub.add_parser("plan", help="Prepare worktree(s) and launch interactive planner.")
     p_plan.add_argument("card_id")
     p_plan.add_argument("--project", choices=["reckn", "nomina", "buyer"])
@@ -1829,6 +2101,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     handlers = {
+        "go": cmd_go,
+        "e2e": cmd_e2e,
         "plan": cmd_plan,
         "build": cmd_build,
         "fix": cmd_fix,

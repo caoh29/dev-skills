@@ -51,6 +51,19 @@ Mi Nómina deploys with its own repo skill (`mi-nomina/.claude/skills/deploy-pro
 
 Run `./install.ps1` once to install the global `run-card` shim into `~/.local/bin` — then run `run-card ...` from **any directory** (PowerShell, `herdr`, CMD). You can also run `.\run-card.ps1 ...` directly from `C:\Users\crono\GIT\dev-skills`. Every subcommand supports `--dry-run`.
 
+### One-Command Orchestrator (`go`) & Automated Mobile E2E (`e2e`)
+Drive an entire card from its Odoo ID (auto-runs `task-prompt` if missing → interactive `plan` → `build` + Quality Gate + Draft PR → optional Mac iOS Simulator E2E via `agent-device`):
+
+```powershell
+# Full flow from Odoo ID (only pauses for your plan approval + build confirmation)
+run-card go 3746 --plan-runtime claude-max --build-runtime agy --with-e2e
+
+# Automated Round-1 mobile E2E on Mac iOS Simulator (reads `## E2E scenario` from decisions/<id>.md)
+run-card e2e 3746                                 # boot iPhone 16 Pro Sim, build branch, drive with agent-device
+run-card e2e 3746 --skip-build                    # app already running on Simulator; run agent-device QA only
+run-card e2e 3746 --device "iPhone 15 Pro"        # pick another Simulator
+```
+
 ### Step A — Plan (interactive, protects product quality)
 Creates isolated git worktrees under `C:\Users\crono\GIT\appxcale\.worktrees\<branch>\<repo>` (copying `.env` and junction-linking `env`/`venv` so your main checkouts stay clean on `dev`/`main`/`stable`), then opens the native runtime with the planner prompt:
 

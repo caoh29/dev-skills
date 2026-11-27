@@ -478,3 +478,20 @@ def test_cmd_ship_blocks_when_no_prs_exist(monkeypatch, tmp_path):
     )
     args = rc.build_parser().parse_args(["ship", "3745", "--yes"])
     assert rc.cmd_ship(args, cfg) == 1
+
+
+def test_extract_e2e_scenario_and_prompt(tmp_path):
+    dec = tmp_path / "3745.md"
+    dec.write_text(
+        "# RECKN-3745 decision\n\n## Decisions\n- Foo\n\n## E2E scenario\n1. Open Entertainer tab\n2. Send booking chat message\n\n## Open\n- None\n",
+        encoding="utf-8",
+    )
+    scenario = rc.extract_e2e_scenario(dec)
+    assert scenario == "1. Open Entertainer tab\n2. Send booking chat message"
+
+    prompt = rc.build_e2e_prompt(
+        "3745", "RECKN-3745-booking-chats", "customer-expo", "appxcaleair@192.168.40.13", "iPhone 16 Pro", scenario, tmp_path / "ev"
+    )
+    assert "agent-device" in prompt
+    assert "iPhone 16 Pro" in prompt
+    assert "Send booking chat message" in prompt
