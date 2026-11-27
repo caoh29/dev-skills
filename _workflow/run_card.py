@@ -1635,13 +1635,21 @@ def build_e2e_prompt(
     simulator: str,
     scenario: str,
     evidence_dir: Path,
+    qa_accounts_path: Path | None = None,
 ) -> str:
     remote_tmp = f"/tmp/e2e-{card_id}"
+    qa_line = (
+        f"0. Staging QA test accounts are stored locally at `{qa_accounts_path}` — read it to sign in. "
+        f"NEVER print passwords in your report or screenshots.\n"
+        if qa_accounts_path and qa_accounts_path.exists()
+        else ""
+    )
     return (
         f"You are running automated mobile E2E QA for card {card_id} ({branch}, repo {repo_name}) "
         f"on the Mac iOS Simulator '{simulator}' over SSH ({ssh_target}).\n\n"
         f"## E2E Scenario (from decisions/{card_id}.md)\n{scenario}\n\n"
         f"## Instructions\n"
+        f"{qa_line}"
         f"1. Run all agent-device commands on the Mac via:\n"
         f"   ssh -o BatchMode=yes {ssh_target} 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; agent-device ...'\n"
         f"2. Discover the installed app id if needed (`agent-device apps`), then `agent-device open <app> --foreground`.\n"
@@ -1660,7 +1668,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if not user or not host:
         raise CardError("mac_builder.user and mac_builder.host must be configured in projects.yaml")
 
-    _, _, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+    project_key, _, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
         cfg, args.card_id, role="any", project_arg=args.project
     )
     selected_repos = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)
@@ -1680,6 +1688,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise CardError(f"Unknown runtime '{runtime_name}'")
 
     evidence_dir = batch_dir / "reports" / f"{args.card_id}-e2e"
+    qa_accounts_path = Path(__file__).resolve().parent.parent / "state" / project_key / "qa-accounts.local.md"
     mac_env = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
     git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
     sim_q = shlex.quote(args.device)
@@ -1705,7 +1714,16 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         f"fi"
     )
 
-    e2e_prompt = build_e2e_prompt(args.card_id, branch, repo_name, ssh_target, args.device, scenario, evidence_dir)
+    e2e_prompt = build_e2e_prompt(
+        args.card_id,
+        branch,
+        repo_name,
+        ssh_target,
+        args.device,
+        scenario,
+        evidence_dir,
+        qa_accounts_path=qa_accounts_path,
+    )
     rt_cfg = cfg["runtimes"][runtime_name]
     cmd = str(rt_cfg.get("cmd") or runtime_name)
     env_overrides = {k: os.path.expanduser(str(v)) for k, v in (rt_cfg.get("env") or {}).items()}

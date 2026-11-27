@@ -11,3 +11,5 @@ __pycache__/
 
 # debug-reckn fix-mode switch: local and short-lived, never committed
 state/**/.fix-mode
+# Local staging QA credentials for run-card e2e (never committed)
+state/**/*.local.md
