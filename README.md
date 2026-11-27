@@ -75,6 +75,8 @@ Runs the builder prompt in the same worktree, enforces the **mechanical Quality 
 .\run-card.ps1 build 3742 --interactive                                       # watch/steer live instead of headless
 .\run-card.ps1 build 3742 --no-pr                                             # stop after local Quality Gate without pushing
 .\run-card.ps1 check 3742                                                     # re-run Quality Gate read-only anytime
+.\run-card.ps1 status                                                         # live table of active worktrees, PRs, and CI checks
+.\run-card.ps1 status --no-pr                                                 # fast local-only worktree status
 ```
 
 `--model` and `--effort` (`low|medium|high|xhigh|max`, for `claude`/`agy`; OpenCode uses `provider/model#variant` in `--model`) work on `plan`, `build`, and `fix`.

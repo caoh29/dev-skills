@@ -424,3 +424,21 @@ def test_build_fix_command_headless_and_interactive(tmp_path):
         str(extra),
     ]
     assert argv_sonnet[10] == "--"
+
+
+def test_collect_worktree_status_lists_active_worktrees(tmp_path):
+    wt = tmp_path / ".worktrees" / "RECKN-3745-booking-chats" / "reckn-backend"
+    wt.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(wt), "init"], check=True, capture_output=True)
+    (wt / "dirty.txt").write_text("wip\n", encoding="utf-8")
+
+    cfg = {
+        "worktrees_root": str(tmp_path / ".worktrees"),
+        "projects": {"reckn": {"repos": [{"name": "reckn-backend", "integration_branch": "dev"}]}},
+    }
+    rows = rc.collect_worktree_status(cfg, include_pr=False)
+    assert len(rows) == 1
+    assert rows[0]["branch"] == "RECKN-3745-booking-chats"
+    assert rows[0]["repo"] == "reckn-backend"
+    assert rows[0]["dirty"] == 1
+    assert rows[0]["pr"] == "-"

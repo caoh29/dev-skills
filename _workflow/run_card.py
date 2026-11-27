@@ -1539,6 +1539,74 @@ def cmd_ship(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
+def collect_worktree_status(cfg: dict[str, Any], include_pr: bool = True) -> list[dict[str, Any]]:
+    """Inspect every active worktree under worktrees_root."""
+    wt_root = Path(cfg["worktrees_root"])
+    if not wt_root.exists():
+        return []
+
+    integration_by_repo = {
+        r["name"]: r["integration_branch"]
+        for proj in cfg.get("projects", {}).values()
+        for r in proj.get("repos", [])
+    }
+
+    rows: list[dict[str, Any]] = []
+    for branch_dir in sorted(wt_root.iterdir()):
+        if not branch_dir.is_dir():
+            continue
+        branch = branch_dir.name
+        for wt in sorted(branch_dir.iterdir()):
+            if not wt.is_dir() or not (wt / ".git").exists():
+                continue
+            repo_name = wt.name
+            dirty_lines = [l for l in _git(wt, "status", "--porcelain", check=False).stdout.splitlines() if l.strip()]
+            integration = integration_by_repo.get(repo_name, "dev")
+            ahead_proc = _git(wt, "rev-list", "--count", f"origin/{integration}..HEAD", check=False)
+            ahead = ahead_proc.stdout.strip() if ahead_proc.returncode == 0 else "?"
+
+            pr_str = "-"
+            checks_str = "-"
+            if include_pr and shutil.which("gh"):
+                view = _run(
+                    ["gh", "pr", "view", branch, "--json", "number,state,isDraft,statusCheckRollup"],
+                    cwd=wt,
+                    check=False,
+                )
+                if view.returncode == 0 and view.stdout.strip():
+                    pr = json.loads(view.stdout)
+                    draft = " DRAFT" if pr.get("isDraft") else ""
+                    pr_str = f"#{pr['number']} ({pr['state']}{draft})"
+                    c_state, c_details = classify_pr_checks(pr.get("statusCheckRollup"))
+                    checks_str = f"{c_state} ({', '.join(c_details)})"
+
+            rows.append(
+                {
+                    "branch": branch,
+                    "repo": repo_name,
+                    "dirty": len(dirty_lines),
+                    "ahead": ahead,
+                    "pr": pr_str,
+                    "checks": checks_str,
+                }
+            )
+    return rows
+
+
+def cmd_status(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    rows = collect_worktree_status(cfg, include_pr=not args.no_pr)
+    if not rows:
+        print(f"[status] no active worktrees under {cfg['worktrees_root']}")
+        return 0
+
+    print("| Branch | Repo | Tree | Ahead | PR | Checks |")
+    print("|---|---|---|---:|---|---|")
+    for r in rows:
+        tree = "clean" if r["dirty"] == 0 else f"{r['dirty']} dirty"
+        print(f"| `{r['branch']}` | `{r['repo']}` | {tree} | {r['ahead']} | {r['pr']} | {r['checks']} |")
+    return 0
+
+
 def cmd_clean(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     branch, _ = _find_branch_for_card(cfg, args.card_id)
     branch_dir = Path(cfg["worktrees_root"]) / branch
@@ -1662,6 +1730,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt")
     p_ship.add_argument("--dry-run", action="store_true")
 
+    p_status = sub.add_parser("status", help="Show a live table of active worktrees, commits ahead, PRs, and CI checks.")
+    p_status.add_argument("--no-pr", action="store_true", help="Skip GitHub PR/check lookups (local git only)")
+
     p_rel = sub.add_parser("release-check", help="Run read-only Reck'N release preflight (staging or prod).")
     p_rel.add_argument("--target", default="staging", choices=["staging", "prod"])
     p_rel.add_argument("--no-fetch", action="store_true")
@@ -1686,6 +1757,7 @@ def main(argv: list[str] | None = None) -> int:
         "ios": cmd_ios,
         "dev": cmd_dev,
         "ship": cmd_ship,
+        "status": cmd_status,
         "clean": cmd_clean,
     }
     if args.command == "release-check":
