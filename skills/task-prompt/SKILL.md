@@ -31,7 +31,7 @@ runtime (OpenCode, Gemini, Claude), or when plan-day chains here.
 
 | Size | Files | Runtime |
 |---|---|---|
-| XS / S | `NN-<id>-<slug>.md` (single) | OpenCode Go or Gemini, end to end |
+| XS / S | `NN-<id>-<slug>.md` (single) | OpenCode Go or Gemini, end to end; it stops for an OK, so under run-card use `run-card go <id>` (interactive build) |
 | M / L | `NN-<id>-<slug>-planner.md` + `NN-<id>-<slug>-builder.md` | planner: Claude (plan, RED tests, `decisions/<id>.md`, STOP); builder: OpenCode/Gemini (read the decision, make tests green) |
 | SDD | planner + builder | planner: Claude runs the SDD cycle up to tasks + RED tests; builder: apply/verify |
 
@@ -50,6 +50,9 @@ Mi Nómina cards are always SDD (repo `AGENTS.md`). Sizing rules: `references/si
    `assets/readme-template.md`, one file per card from `assets/single.md` or
    `assets/planner.md` + `assets/builder.md`, each starting with `assets/context-<project>.md`
    and `assets/rules-block.md`. Create an empty `decisions/`.
+   The file name's slug is the branch: `NN-<id>-<slug>` gives `<PREFIX>-<id>-<slug>`, and a
+   planner/builder pair shares one slug. Every prompt must satisfy
+   `references/run-card-contract.md` as written, with no hand edits.
    If any card has Odoo attachments (images, videos, PDFs), download them into
    `<batch_dir>/assets/<id>/` via `python _workflow/fetch_attachments.py <ids...> --out <batch_dir>/assets`
    and list the local paths in that card's prompt.
@@ -63,8 +66,9 @@ Mi Nómina cards are always SDD (repo `AGENTS.md`). Sizing rules: `references/si
 
 ## References
 
-- `references/sizing.md`, `references/gathering.md`.
+- `references/sizing.md`, `references/gathering.md`, `references/run-card-contract.md`.
 - `assets/context-reckn.md`, `assets/context-nomina.md`, `assets/context-buyer.md`,
   `assets/rules-block.md`, `assets/single.md`, `assets/planner.md`, `assets/builder.md`,
   `assets/readme-template.md`.
-- `../../_workflow/projects.yaml`, `../../_workflow/knowledge-routing.md`.
+- `../../_workflow/projects.yaml`, `../../_workflow/knowledge-routing.md`,
+  `../../_workflow/run_card.py`.

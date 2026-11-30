@@ -13,7 +13,15 @@ People:
 
 <Meeting or message with date, parent card, and the batch folder `<batch_dir>`.>
 
-## Repository
+## Repositories
+
+<!-- run-card reads the target repos from the backticked repo names in Markdown table rows: keep
+this one-row table, and no other table row in the prompt may contain a backticked repo name.
+Mi Nómina has no branch prefix: branches are `<id>-<slug>` and the card tag is `(<id>)`. -->
+
+| Repo | Integration / PR target | Stack | Checks |
+|---|---|---|---|
+| `mi-nomina` | `main` | Django 4.2 + DRF (`backend-django/`); React 19, Vite 7, TS (`frontend-web/`) | the commands and known failing baseline in `CLAUDE.md` |
 
 - `C:\Users\crono\GIT\appxcale\mi-nomina` (GitHub appXcale/mi-nomina).
 - **`main` is the integration and production branch. `master` is stale; ignore it.**

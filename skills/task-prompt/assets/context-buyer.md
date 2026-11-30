@@ -19,7 +19,11 @@ all three repos. `main` is abandoned; never branch from it.** The backend also h
 | `888buyer-frontend` (mobile) | `stable` | Expo 54, RN 0.81, React 19.1, TS, EAS | `pnpm lint` (verify test setup) |
 | `888buyer-web` | `stable` | React 19, Vite 5, TS, vitest, Playwright | `pnpm test`, `pnpm typecheck`, `pnpm lint`, `pnpm e2e` |
 
-Keep only the rows this card touches. Read each repo's `CLAUDE.md` (and `openspec/config.yaml`
+<!-- Keep exactly the rows of the repos this card changes: run-card reads the target repos from
+the backticked repo names in Markdown table rows. No other table row in the prompt may contain a
+backticked repo name. -->
+
+The table lists exactly the repos this card changes. Read each repo's `CLAUDE.md` (and `openspec/config.yaml`
 in the backend) on `origin/stable` before planning; it overrides your defaults. Onboarding docs:
 `C:\Users\crono\GIT\appxcale\888buyer-onboarding\02-architecture.md` and `03-infra-deploy.md`.
 **Never open `TEST-ACCOUNTS-888BUYER.txt`.**

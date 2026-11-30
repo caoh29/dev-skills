@@ -1,0 +1,17 @@
+# run-card contract
+
+Every generated prompt must run under `_workflow/run_card.py` with no hand edits. Each rule
+names the function that depends on it. `_workflow/tests/test_task_prompt_templates.py` renders
+the templates and checks them against these functions.
+
+| Rule | Why (run_card.py) |
+|---|---|
+| Batch folder `<project>-YYYY-MM-DD[-slug]` under `prompts_root`, `<project>` one of `reckn`, `nomina` (or `mi-nomina`), `buyer`. | `infer_project` reads the prefix; `find_card_prompt` prefers the newest date when a card is in two batches. |
+| File `NN-<id>-<slug>.md` (single) or `NN-<id>-<slug>-planner.md` + `NN-<id>-<slug>-builder.md`, the pair sharing one slug. The `NN-` prefix is required. | `find_card_prompt` looks for `-<id>-` in the name and picks the role by the `-planner`/`-builder` suffix. |
+| The branch is `<PREFIX>-<id>-<slug>` with exactly the file name's slug (`<id>-<slug>` when `branch_prefix` is empty). | `derive_slug_from_prompt` + `derive_branch` build the branch from the file name until a decision record exists. |
+| Each prompt has one Repositories table listing exactly the target repos in backticks; no other table row in the prompt has a backticked repo name. | `resolve_target_repos` collects every backticked repo name from any line starting with `\|`. Without a table it scans the whole text and picks up boilerplate repo names. |
+| `decisions/<id>.md` starts with two separate lines: `Branch: <PREFIX>-<id>-<slug> (<target repos>)` and `Base: origin/<integration> @ <repo> <sha>, ...`, naming only target repos. | `parse_decision_file` anchors `BRANCH_LINE_RE` and `BASE_LINE_RE` at line start; a `Base:` written on the `Branch:` line is never parsed. Repo names on either line become target repos. Only on the `Branch:` line is a trailing `; no <repo> ...` clause stripped. Once the file exists, its branch and repos win over the file name and the table. |
+| The decision record has a `## E2E scenario` section with the steps right under it. | `extract_e2e_scenario` feeds it to `run-card e2e`/`go`. An empty section followed by another `##` heading is returned as that heading's text, so never leave it empty. |
+| In each target repo, the failing tests are one commit `test(<scope>): <what it pins> (<PREFIX>-<id>)`; implementation follows in `feat`/`fix`/`refactor` commits (at least one); the RED test files are never touched again; later edge-case tests go in new files inside feat/fix commits. | `find_red_commit` takes the newest `test(...)` commit tagged `(<PREFIX>-<id>)` or `(<id>)` in the last 100 commits, so a later tagged `test(...)` commit becomes the RED commit. Without a tagged one it falls back to the newest untagged `test(...)` commit, which may be on the integration branch. `check_worktree_gate` then requires at least one commit after RED, no change to the RED commit's files, and a clean tree. |
+| Under run-card the session already sits on the branch in `<worktrees_root>/<branch>/<repo>` (or in the main checkout when it was already on that branch). | `worktree_path`, `ensure_worktree`. |
+| Planners always run interactive. Builders run headless under `run-card build` and interactive under `run-card go` (unless `--headless`). A single prompt stops for an OK, so run it with `run-card go <id>` or `run-card build <id> --interactive`. | `cmd_plan` (interactive), `cmd_build` (`--interactive` flag, default headless), `cmd_go` (singles go straight to `cmd_build`, interactive unless `--headless`). |
