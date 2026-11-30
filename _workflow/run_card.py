@@ -339,7 +339,9 @@ def ensure_worktree(
     integration = repo_cfg["integration_branch"]
 
     if wt_path.exists() and (wt_path / ".git").exists():
-        print(f"[worktree] reuse {wt_path}")
+        hydrated = hydrate_worktree(repo_path, wt_path) if not dry_run else []
+        extra = f" (hydrated: {', '.join(hydrated)})" if hydrated else ""
+        print(f"[worktree] reuse {wt_path}{extra}")
         return wt_path
 
     # Git forbids checking out the same branch in two worktrees; reuse main checkout if already on it.
@@ -1077,6 +1079,7 @@ def build_dev_launch_plan(
     card_id: str | None = None,
     migrate: bool = False,
     no_docker: bool = False,
+    dry_run: bool = False,
 ) -> tuple[list[Path], list[tuple[str, Path, str]]]:
     """Return (docker_dirs, [(tab_title, cwd, ps_command), ...])."""
     services = resolve_dev_services(project, only_arg)
@@ -1091,11 +1094,14 @@ def build_dev_launch_plan(
     tabs: list[tuple[str, Path, str]] = []
     for svc_name in services:
         svc = DEV_SERVICES[project]["services"][svc_name]
-        base = repo_paths[svc["repo"]]
+        main_base = repo_paths[svc["repo"]]
+        base = main_base
         if branch:
             wt = worktree_path(cfg, branch, svc["repo"])
             if wt.exists():
                 base = wt
+                if not dry_run:
+                    hydrate_worktree(main_base, wt)
         cwd = base / svc["subdir"] if svc["subdir"] else base
 
         if svc.get("docker") and not no_docker and cwd not in docker_dirs:
@@ -1137,6 +1143,7 @@ def cmd_dev(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         card_id=args.card,
         migrate=args.migrate,
         no_docker=args.no_docker,
+        dry_run=args.dry_run,
     )
 
     for d in docker_dirs:
