@@ -238,7 +238,7 @@ Configured in `_workflow/projects.yaml`:
   - `run-card dev reckn --card <id> --port 8001` runs a second local Django backend on a custom port.
   - **One Discord Bot, one channel per project** (`state/discord.local.json`, gitignored):
     - Outbound: `run-card` posts build/E2E/self-heal updates directly to each project's channel (`#reckn`, `#mi-nomina`, `#888buyer`).
-    - Inbound: run `.\discord-bridge.ps1` to send `!status`, `!release [staging|prod]`, `!pr <id>`, `!fix <id> <msg>`, `!e2e <id> [skip]`, and 2-step `!ship <id>` → `!confirm <id>` from your phone (strictly locked to your `allowed_user_id` + configured channel IDs).
+    - Inbound: run `.\discord-bridge.ps1` to control live `herdr` TUIs from your phone (`!agents`, `!read 3744`, `!say 3744 /exit`, `!keys 3744 enter`, `!watch 3744` for auto-ping when `working -> idle`) plus `!status`, `!release`, `!pr`, `!fix`, `!e2e`, and 2-step `!ship` → `!confirm` (strictly locked to your `allowed_user_id` + configured channel IDs).
     - Fallback: webhook / `ntfy.sh` URL via `RUN_CARD_NOTIFY_URL` or `state/[<project>/]notify.local.md`.
 
 ---

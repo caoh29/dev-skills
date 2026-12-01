@@ -75,8 +75,8 @@ def parse_command(text: str) -> tuple[str, list[str]] | None:
         return None
     cmd = parts[0].lower()
     rest = parts[1].strip() if len(parts) > 1 else ""
-    if cmd == "fix":
-        # Preserve feedback string intact after card_id.
+    if cmd in ("fix", "say"):
+        # Preserve trailing message intact after first target/id token.
         sub = rest.split(None, 1)
         return (cmd, sub) if sub else (cmd, [])
     try:
@@ -84,6 +84,83 @@ def parse_command(text: str) -> tuple[str, list[str]] | None:
     except ValueError:
         args = rest.split()
     return cmd, args
+
+
+def list_herdr_agents() -> list[dict[str, Any]]:
+    """Query `herdr agent list` and return the agent list (empty if herdr unavailable)."""
+    proc = subprocess.run(
+        ["herdr", "agent", "list"],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    try:
+        data = json.loads(proc.stdout)
+        return list((data.get("result") or {}).get("agents") or [])
+    except json.JSONDecodeError:
+        return []
+
+
+def resolve_herdr_target(agents: list[dict[str, Any]], query: str) -> dict[str, Any] | None:
+    """Match a pane_id (e.g. wP:pD), terminal_id, or substring of title/cwd (e.g. 3744)."""
+    q = (query or "").strip().lower()
+    if not q:
+        return None
+    for a in agents:
+        if q in (str(a.get("pane_id") or "").lower(), str(a.get("terminal_id") or "").lower()):
+            return a
+    # Prefer working panes when matching by substring (e.g. card id "3744").
+    matches = [
+        a for a in agents
+        if q in str(a.get("terminal_title_stripped") or "").lower()
+        or q in str(a.get("cwd") or "").lower()
+    ]
+    if not matches:
+        return None
+    working = [a for a in matches if a.get("agent_status") == "working"]
+    return working[0] if working else matches[0]
+
+
+def format_agents_list(agents: list[dict[str, Any]]) -> str:
+    if not agents:
+        return "No active herdr agents found."
+    lines = []
+    for a in agents:
+        status = a.get("agent_status") or "?"
+        icon = "🟢" if status == "working" else "⚪"
+        pane = a.get("pane_id") or "?"
+        kind = a.get("agent") or "?"
+        title = (a.get("terminal_title_stripped") or "").strip()[:55]
+        lines.append(f"{icon} `{pane}` [{kind}/{status}] {title}")
+    return "\n".join(lines)
+
+
+def _strip_ansi(text: str) -> str:
+    import re
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text or "")
+
+
+def read_herdr_pane(pane_id: str, lines: int = 40) -> str:
+    proc = subprocess.run(
+        ["herdr", "agent", "read", pane_id, "--lines", str(lines)],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
+    raw = proc.stdout.strip() or proc.stderr.strip()
+    try:
+        parsed = json.loads(raw)
+        res = parsed.get("result") or {}
+        text = res.get("text") or res.get("output") or res.get("content") or raw
+        return _strip_ansi(str(text))
+    except json.JSONDecodeError:
+        return _strip_ansi(raw)
 
 
 def build_run_card_argv(cmd: str, args: list[str], project: str) -> list[str] | None:
@@ -159,20 +236,54 @@ def run_bot(config_path: Path = DEFAULT_CONFIG) -> None:
     intents.message_content = True
     client = discord.Client(intents=intents)
     pending_ships: dict[int, PendingShip] = {}
+    # watched_panes: pane_id -> (channel_id, last_status, label)
+    watched_panes: dict[str, tuple[int, str, str]] = {}
 
     help_text = (
         "**run-card Discord Bridge**\n"
+        "- `!agents` — list all live herdr TUI panes (`pane_id`, status, title)\n"
+        "- `!read <id|pane> [lines]` — read live TUI screen (e.g. `!read 3744`)\n"
+        "- `!say <id|pane> <msg>` — send a chat reply or `/exit` to a live TUI (e.g. `!say 3744 /exit`)\n"
+        "- `!keys <id|pane> <key...>` — send raw keys (e.g. `!keys 3744 enter`)\n"
+        "- `!watch <id|pane>` / `!unwatch <id|pane>` — auto-ping with TUI output when agent finishes (`working` → `idle`)\n"
         "- `!status` — active worktrees, PRs, and CI checks\n"
         "- `!release [staging|prod]` — Reck'N release preflight\n"
         "- `!pr <id>` — push branch(es) and open Draft PR(s)\n"
         "- `!fix <id> <feedback>` — headless fix + auto-push to Draft PR\n"
-        "- `!e2e <id> [skip]` — Mac Simulator E2E with `--max-heal 2` (`skip` skips rebuild)\n"
-        "- `!ship <id>` → shows dry-run plan; reply `!confirm <id>` within 5 min to merge + Odoo + clean"
+        "- `!e2e <id> [skip]` — Mac Simulator E2E with `--max-heal 2`\n"
+        "- `!ship <id>` → shows dry-run plan; reply `!confirm <id>` within 5 min"
     )
+
+    async def _watch_loop() -> None:
+        await client.wait_until_ready()
+        while not client.is_closed():
+            if watched_panes:
+                agents = await asyncio.to_thread(list_herdr_agents)
+                by_pane = {str(a.get("pane_id")): a for a in agents}
+                for pane_id, (chan_id, prev_status, label) in list(watched_panes.items()):
+                    agent = by_pane.get(pane_id)
+                    if not agent:
+                        continue
+                    cur_status = str(agent.get("agent_status") or "unknown")
+                    title = str(agent.get("terminal_title_stripped") or label)
+                    if prev_status == "working" and cur_status != "working":
+                        screen = await asyncio.to_thread(read_herdr_pane, pane_id, 35)
+                        ch = client.get_channel(chan_id)
+                        if ch is not None:
+                            await ch.send(
+                                f"🔔 **TUI `{pane_id}` ({title}) ahora está `{cur_status}`** "
+                                f"(respondé con `!say {pane_id} <msg>` o `!say {pane_id} /exit`):\n"
+                                f"{_format_discord_chunk(screen)}"
+                            )
+                    watched_panes[pane_id] = (chan_id, cur_status, title)
+            await asyncio.sleep(10)
 
     @client.event
     async def on_ready() -> None:
         print(f"[discord-bridge] logged in as {client.user} | channels={cfg['channels']}")
+        if not getattr(client, "_watch_started", False):
+            client._watch_started = True
+            client.loop.create_task(_watch_loop())
 
     @client.event
     async def on_message(message: Any) -> None:
@@ -189,6 +300,85 @@ def run_bot(config_path: Path = DEFAULT_CONFIG) -> None:
 
         if cmd == "help":
             await message.reply(help_text)
+            return
+
+        if cmd == "agents":
+            agents = await asyncio.to_thread(list_herdr_agents)
+            await message.reply(format_agents_list(agents)[:1950])
+            return
+
+        if cmd == "read":
+            if not args:
+                await message.reply("Usage: `!read <card_id|pane_id> [lines]` (e.g. `!read 3744`)")
+                return
+            agents = await asyncio.to_thread(list_herdr_agents)
+            hit = resolve_herdr_target(agents, args[0])
+            if not hit:
+                await message.reply(f"No herdr pane matched `{args[0]}`. Try `!agents`.")
+                return
+            lines = int(args[1]) if len(args) > 1 and args[1].isdigit() else 40
+            pane_id = str(hit["pane_id"])
+            screen = await asyncio.to_thread(read_herdr_pane, pane_id, lines)
+            await message.reply(
+                f"**`{pane_id}` [{hit.get('agent')}/{hit.get('agent_status')}]** {hit.get('terminal_title_stripped')}\n"
+                f"{_format_discord_chunk(screen)}"
+            )
+            return
+
+        if cmd == "say":
+            if len(args) < 2:
+                await message.reply("Usage: `!say <card_id|pane_id> <message>` (e.g. `!say 3744 /exit`)")
+                return
+            agents = await asyncio.to_thread(list_herdr_agents)
+            hit = resolve_herdr_target(agents, args[0])
+            if not hit:
+                await message.reply(f"No herdr pane matched `{args[0]}`. Try `!agents`.")
+                return
+            pane_id = str(hit["pane_id"])
+            rc, out = await _run_argv(["herdr", "agent", "prompt", pane_id, args[1]])
+            await message.reply(f"Sent to `{pane_id}` (exit={rc}): `{args[1]}`" + (f"\n{_format_discord_chunk(out, 400)}" if rc != 0 else ""))
+            return
+
+        if cmd == "keys":
+            if len(args) < 2:
+                await message.reply("Usage: `!keys <card_id|pane_id> <key...>` (e.g. `!keys 3744 enter`)")
+                return
+            agents = await asyncio.to_thread(list_herdr_agents)
+            hit = resolve_herdr_target(agents, args[0])
+            if not hit:
+                await message.reply(f"No herdr pane matched `{args[0]}`. Try `!agents`.")
+                return
+            pane_id = str(hit["pane_id"])
+            rc, out = await _run_argv(["herdr", "agent", "send-keys", pane_id, *args[1:]])
+            await message.reply(f"Keys sent to `{pane_id}` (exit={rc}): `{' '.join(args[1:])}`")
+            return
+
+        if cmd == "watch":
+            if not args:
+                await message.reply("Usage: `!watch <card_id|pane_id>` (e.g. `!watch 3744`)")
+                return
+            agents = await asyncio.to_thread(list_herdr_agents)
+            hit = resolve_herdr_target(agents, args[0])
+            if not hit:
+                await message.reply(f"No herdr pane matched `{args[0]}`. Try `!agents`.")
+                return
+            pane_id = str(hit["pane_id"])
+            status = str(hit.get("agent_status") or "unknown")
+            title = str(hit.get("terminal_title_stripped") or pane_id)
+            watched_panes[pane_id] = (message.channel.id, status, title)
+            await message.reply(f"👀 Watching `{pane_id}` ({title}, currently `{status}`). I'll ping here with the TUI screen as soon as it finishes.")
+            return
+
+        if cmd == "unwatch":
+            if not args:
+                watched_panes.clear()
+                await message.reply("Stopped watching all panes.")
+                return
+            agents = await asyncio.to_thread(list_herdr_agents)
+            hit = resolve_herdr_target(agents, args[0])
+            key = str(hit["pane_id"]) if hit else args[0]
+            watched_panes.pop(key, None)
+            await message.reply(f"Stopped watching `{key}`.")
             return
 
         if cmd == "ship":

@@ -57,3 +57,13 @@ def test_per_project_notify_url_and_bot_config_loading(tmp_path, monkeypatch):
     (tmp_path / "state" / "discord.local.json").write_text(json.dumps(bot_cfg), encoding="utf-8")
     loaded = rc.load_discord_bot_config(tmp_path)
     assert loaded["channels"]["reckn"] == 10
+
+
+def test_herdr_target_resolution_prefers_working_pane():
+    agents = [
+        {"pane_id": "w1:p1", "agent": "claude", "agent_status": "idle", "terminal_title_stripped": "old 3744 planner", "cwd": "C:/a"},
+        {"pane_id": "wP:pD", "agent": "claude", "agent_status": "working", "terminal_title_stripped": "08-3744-nav-home-wallet-builder", "cwd": "C:/b"},
+    ]
+    assert db.resolve_herdr_target(agents, "3744")["pane_id"] == "wP:pD"
+    assert db.resolve_herdr_target(agents, "w1:p1")["pane_id"] == "w1:p1"
+    assert db.parse_command("!say 3744 /exit") == ("say", ["3744", "/exit"])
