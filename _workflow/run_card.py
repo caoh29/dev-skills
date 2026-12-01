@@ -20,10 +20,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import yaml
 
@@ -746,6 +750,7 @@ def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
     if not all(r.passed for r in results):
         print("[build] Quality Gate FAILED. Not pushing or creating PRs.", file=sys.stderr)
+        send_notification(f"run-card build {args.card_id}: GATE FAILED", f"Branch {branch} failed Quality Gate. See {report_path}")
         return 1
 
     if args.no_pr:
@@ -782,6 +787,7 @@ def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             return pr_proc.returncode
         print(f"[pr] {repo_cfg['name']}: created {pr_proc.stdout.strip()}")
 
+    send_notification(f"run-card build {args.card_id}: PASS", f"Draft PR(s) ready on {branch}. Report: {report_path}")
     return 0
 
 
@@ -962,6 +968,87 @@ def cmd_ios(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
+# ----------------------------------------------------------------- notifications & concurrency locks
+
+def resolve_notify_url(repo_root: Path | None = None) -> str | None:
+    """Read notification endpoint from RUN_CARD_NOTIFY_URL or gitignored state/notify.local.md."""
+    env_url = (os.environ.get("RUN_CARD_NOTIFY_URL") or "").strip()
+    if env_url:
+        return env_url
+    root = repo_root or Path(__file__).resolve().parent.parent
+    local_file = root / "state" / "notify.local.md"
+    if local_file.is_file():
+        for line in local_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s.startswith("http://") or s.startswith("https://"):
+                return s
+    return None
+
+
+def send_notification(title: str, body: str, url: str | None = None) -> bool:
+    """Send a best-effort push notification to ntfy.sh, Discord webhook, or Slack webhook."""
+    target = url or resolve_notify_url()
+    if not target:
+        return False
+    try:
+        lower = target.lower()
+        if "discord.com/api/webhooks" in lower or "discordapp.com/api/webhooks" in lower:
+            payload = json.dumps({"content": f"**{title}**\n{body}"}).encode("utf-8")
+            req = urllib.request.Request(target, data=payload, headers={"Content-Type": "application/json", "User-Agent": "run-card"})
+        elif "hooks.slack.com/" in lower:
+            payload = json.dumps({"text": f"*{title}*\n{body}"}).encode("utf-8")
+            req = urllib.request.Request(target, data=payload, headers={"Content-Type": "application/json"})
+        else:
+            # ntfy.sh or generic HTTP text endpoint
+            req = urllib.request.Request(
+                target,
+                data=body.encode("utf-8"),
+                headers={"Title": title, "User-Agent": "run-card"},
+            )
+        with urllib.request.urlopen(req, timeout=4):
+            return True
+    except Exception:
+        return False
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        proc = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], text=True, capture_output=True, check=False)
+        return str(pid) in proc.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+@contextmanager
+def simulator_lock(device_name: str, lock_dir: Path | None = None, poll_sec: float = 3.0) -> Iterator[Path]:
+    """Serialize E2E runs targeting the same iOS Simulator so parallel cards queue cleanly instead of colliding."""
+    base = lock_dir or Path(tempfile.gettempdir())
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", device_name or "default")
+    lock_file = base / f"run-card-sim-{safe}.lock"
+    announced = False
+    while True:
+        if lock_file.exists():
+            raw = lock_file.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.isdigit() and _pid_alive(int(raw)) and int(raw) != os.getpid():
+                if not announced:
+                    print(f"[e2e] waiting for Simulator '{device_name}' lock (held by PID {raw})...")
+                    announced = True
+                time.sleep(poll_sec)
+                continue
+            lock_file.unlink(missing_ok=True)
+        lock_file.write_text(str(os.getpid()), encoding="utf-8")
+        break
+    try:
+        yield lock_file
+    finally:
+        lock_file.unlink(missing_ok=True)
+
+
 # ----------------------------------------------------------------- local dev stack
 
 DEV_SERVICES: dict[str, dict[str, Any]] = {
@@ -1080,6 +1167,7 @@ def build_dev_launch_plan(
     migrate: bool = False,
     no_docker: bool = False,
     dry_run: bool = False,
+    port: int | None = None,
 ) -> tuple[list[Path], list[tuple[str, Path, str]]]:
     """Return (docker_dirs, [(tab_title, cwd, ps_command), ...])."""
     services = resolve_dev_services(project, only_arg)
@@ -1112,7 +1200,10 @@ def build_dev_launch_plan(
             parts.append(f". .\\{svc['venv']}")
         if migrate and svc.get("migrate"):
             parts.append(svc["migrate"])
-        parts.append(svc["cmd"])
+        run_cmd = svc["cmd"]
+        if port and "runserver" in run_cmd:
+            run_cmd = re.sub(r"runserver(?:\s+\S+)?", f"runserver 0.0.0.0:{port}", run_cmd)
+        parts.append(run_cmd)
         tabs.append((f"{project}:{svc_name}", cwd, "; ".join(parts)))
 
     return docker_dirs, tabs
@@ -1144,6 +1235,7 @@ def cmd_dev(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         migrate=args.migrate,
         no_docker=args.no_docker,
         dry_run=args.dry_run,
+        port=getattr(args, "port", None),
     )
 
     for d in docker_dirs:
@@ -1911,8 +2003,16 @@ def _run_e2e_single_with_verdict(
 def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     """Run mobile E2E QA with optional convergent self-healing loop (--max-heal N)."""
     max_heal = getattr(args, "max_heal", 0) or 0
-    if max_heal <= 0 or args.dry_run:
+    if args.dry_run:
         return _cmd_e2e_once(args, cfg)
+    if max_heal <= 0:
+        with simulator_lock(args.device):
+            rc_code = _cmd_e2e_once(args, cfg)
+            send_notification(
+                f"run-card e2e {args.card_id}: {'DONE' if rc_code == 0 else 'EXIT ' + str(rc_code)}",
+                f"Simulator '{args.device}' finished.",
+            )
+            return rc_code
 
     _, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
         cfg, args.card_id, role="any", project_arg=args.project
@@ -1926,84 +2026,86 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     mac_env = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
 
     prev_failed_step: str | None = None
-    for attempt in range(max_heal + 1):
-        if attempt > 0:
-            print(f"\n[heal] E2E retry {attempt}/{max_heal} for card {args.card_id}...")
-        run_args = argparse.Namespace(**vars(args))
-        if attempt > 0:
-            # On retries after JS fixes, skip full Xcode rebuild unless native files changed.
-            run_args.skip_build = True
-        rc_code, verdict, failed_step = _run_e2e_single_with_verdict(run_args, cfg, notes_path, report_file)
-        action, reason = decide_heal_action(verdict, failed_step, prev_failed_step, attempt, max_heal)
-        print(f"[heal] attempt={attempt} verdict={verdict} failed_step='{failed_step or 'none'}' -> {action} ({reason})")
+    with simulator_lock(args.device):
+        for attempt in range(max_heal + 1):
+            if attempt > 0:
+                print(f"\n[heal] E2E retry {attempt}/{max_heal} for card {args.card_id}...")
+            run_args = argparse.Namespace(**vars(args))
+            if attempt > 0:
+                run_args.skip_build = True
+            rc_code, verdict, failed_step = _run_e2e_single_with_verdict(run_args, cfg, notes_path, report_file)
+            action, reason = decide_heal_action(verdict, failed_step, prev_failed_step, attempt, max_heal)
+            print(f"[heal] attempt={attempt} verdict={verdict} failed_step='{failed_step or 'none'}' -> {action} ({reason})")
 
-        if action == "done":
-            return 0
-        if action == "stop":
-            return rc_code if rc_code != 0 else 1
+            if action == "done":
+                send_notification(f"run-card e2e {args.card_id}: PASS", f"Passed on attempt {attempt} ({args.device}). Ready for ship.")
+                return 0
+            if action == "stop":
+                send_notification(f"run-card e2e {args.card_id}: {verdict}", f"Stopped: {reason}. Notes: {notes_path}")
+                return rc_code if rc_code != 0 else 1
 
-        if action == "heal_env":
-            # Restart remote Metro cleanly before retrying E2E.
-            _run(["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_env} && pkill -f 'expo start' || true"], check=False, capture=True)
-            continue
+            if action == "heal_env":
+                _run(["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_env} && pkill -f 'expo start' || true"], check=False, capture=True)
+                continue
 
-        if action == "heal_product":
-            prev_failed_step = failed_step or prev_failed_step
-            wts = [worktree_path(cfg, branch, r["name"]) for r in target_repos]
-            before_shas = {
-                r["name"]: _git(wt if wt.exists() else Path(r["path"]), "rev-parse", "HEAD", check=False).stdout.strip()
-                for r, wt in zip(target_repos, wts)
-            }
-            fix_feedback = (
-                f"Self-heal round {attempt + 1}/{max_heal} after E2E FAIL_PRODUCT "
-                f"(failed step: {failed_step or 'see notes'}). "
-                f"Read {notes_path} for the exact E2E failure, fix the root cause without modifying RED test files, "
-                f"run repo checks, and commit cleanly."
-            )
-            fix_args = argparse.Namespace(
-                card_id=args.card_id,
-                feedback=fix_feedback,
-                project=args.project,
-                repos=None,
-                runtime=args.runtime,
-                model=args.model,
-                effort=args.effort,
-                interactive=args.interactive,
-                herdr=False,
-                no_push=False,
-                dry_run=False,
-            )
-            rc_fix = cmd_fix(fix_args, cfg)
-            if rc_fix != 0:
-                print(f"[heal] fix exited with code {rc_fix}; stopping self-heal.", file=sys.stderr)
-                return rc_fix
+            if action == "heal_product":
+                prev_failed_step = failed_step or prev_failed_step
+                wts = [worktree_path(cfg, branch, r["name"]) for r in target_repos]
+                before_shas = {
+                    r["name"]: _git(wt if wt.exists() else Path(r["path"]), "rev-parse", "HEAD", check=False).stdout.strip()
+                    for r, wt in zip(target_repos, wts)
+                }
+                fix_feedback = (
+                    f"Self-heal round {attempt + 1}/{max_heal} after E2E FAIL_PRODUCT "
+                    f"(failed step: {failed_step or 'see notes'}). "
+                    f"Read {notes_path} for the exact E2E failure, fix the root cause without modifying RED test files, "
+                    f"run repo checks, and commit cleanly."
+                )
+                fix_args = argparse.Namespace(
+                    card_id=args.card_id,
+                    feedback=fix_feedback,
+                    project=args.project,
+                    repos=None,
+                    runtime=args.runtime,
+                    model=args.model,
+                    effort=args.effort,
+                    interactive=args.interactive,
+                    herdr=False,
+                    no_push=False,
+                    dry_run=False,
+                )
+                rc_fix = cmd_fix(fix_args, cfg)
+                if rc_fix != 0:
+                    print(f"[heal] fix exited with code {rc_fix}; stopping self-heal.", file=sys.stderr)
+                    send_notification(f"run-card e2e {args.card_id}: HEAL STOPPED", f"fix exited {rc_fix}.")
+                    return rc_fix
 
-            # Convergence guard: verify at least one repo gained a new commit and RED test files stayed untouched.
-            progressed = False
-            for r, wt in zip(target_repos, wts):
-                gdir = wt if wt.exists() else Path(r["path"])
-                after_sha = _git(gdir, "rev-parse", "HEAD", check=False).stdout.strip()
-                if after_sha and after_sha != before_shas.get(r["name"]):
-                    progressed = True
-                gate = check_worktree_gate(r["name"], gdir, card_id=args.card_id, branch_prefix=branch_prefix)
-                if gate.modified_red_files:
-                    print(f"[heal] aborted: fix modified RED test files in {r['name']}: {gate.modified_red_files}", file=sys.stderr)
+                progressed = False
+                for r, wt in zip(target_repos, wts):
+                    gdir = wt if wt.exists() else Path(r["path"])
+                    after_sha = _git(gdir, "rev-parse", "HEAD", check=False).stdout.strip()
+                    if after_sha and after_sha != before_shas.get(r["name"]):
+                        progressed = True
+                    gate = check_worktree_gate(r["name"], gdir, card_id=args.card_id, branch_prefix=branch_prefix)
+                    if gate.modified_red_files:
+                        print(f"[heal] aborted: fix modified RED test files in {r['name']}: {gate.modified_red_files}", file=sys.stderr)
+                        send_notification(f"run-card e2e {args.card_id}: RED TAMPERED", f"fix modified RED files in {r['name']}.")
+                        return 1
+
+                if not progressed:
+                    print("[heal] aborted: fix produced no new commits (no convergence).", file=sys.stderr)
+                    send_notification(f"run-card e2e {args.card_id}: NO PROGRESS", "fix produced no new commits.")
                     return 1
 
-            if not progressed:
-                print("[heal] aborted: fix produced no new commits (no convergence).", file=sys.stderr)
-                return 1
-
-            # Sync updated branch onto the Mac before retrying E2E.
-            mac_repos = mac_cfg.get("repos") or {}
-            sel_repo = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)[0]
-            remote_dir = mac_repos[sel_repo]
-            git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
-            _run(
-                ["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_env} && cd {remote_dir} && {git_ssh} pull --ff-only origin {shlex.quote(branch)}"],
-                check=False,
-                capture=True,
-            )
+                mac_repos = mac_cfg.get("repos") or {}
+                sel_repo = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)[0]
+                remote_dir = mac_repos[sel_repo]
+                git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
+                _run(
+                    ["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_env} && cd {remote_dir} && {git_ssh} pull --ff-only origin {shlex.quote(branch)}"],
+                    check=False,
+                    capture=True,
+                )
 
     return 1
 
@@ -2427,6 +2529,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated services or aliases (e.g. reckn: api,worker,beat,dashboard,backend,all; nomina: backend,frontend,all; buyer: backend,web,all)",
     )
     p_dev.add_argument("--card", help="Optional card ID to run from its worktree when present")
+    p_dev.add_argument("--port", type=int, help="Override Django runserver port (e.g. 8001 for parallel cards)")
     p_dev.add_argument("--migrate", action="store_true", help="Run manage.py migrate before runserver")
     p_dev.add_argument("--no-docker", action="store_true", help="Skip docker compose up -d")
     p_dev.add_argument("--dry-run", action="store_true")

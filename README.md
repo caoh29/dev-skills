@@ -231,8 +231,12 @@ What `ship` does after you confirm `y`:
 Configured in `_workflow/projects.yaml`:
 - **`runtimes`:** `claude-max` (company default), `claude-pro` (`CLAUDE_CONFIG_DIR=~/.claude-personal`), `agy` (Google Antigravity), `opencode`.
 - **`mac_builder`:** `appxcaleair@192.168.40.13` with `customer-expo`, `reckn-host-app`, `888buyer-frontend` and `agent-device` installed globally.
-  - If the Mac's LAN IP changes via DHCP, update `mac_builder.host` in `_workflow/projects.yaml` (or pass `--host <ip>`).
+  - If the Mac's LAN IP changes via DHCP (or if you switch to a **Tailscale** IP for remote work), update `mac_builder.host` in `_workflow/projects.yaml` (or pass `--host <ip>`).
   - `run-card ios` & `e2e` automatically inject `/opt/homebrew/bin` into `PATH`, set `LANG=en_US.UTF-8`, rewrite GitHub HTTPS → SSH for `fetch`/`pull` (avoids macOS Keychain `-25308`), and unlock `login.keychain-db` interactively before `pnpm ios` (avoids `codesign errSecInternalComponent`).
+- **Parallelism & push notifications:**
+  - `run-card e2e` acquires a per-Simulator lock (`%TEMP%/run-card-sim-<device>.lock`) so parallel cards targeting the same Simulator queue cleanly, or pass `--device "iPhone 15 Pro"` to run two Simulators concurrently.
+  - `run-card dev reckn --card <id> --port 8001` runs a second local Django backend on a custom port.
+  - Set `RUN_CARD_NOTIFY_URL` (or put a single URL line in gitignored `state/notify.local.md` — supports **ntfy.sh**, **Discord**, or **Slack** webhooks) to get push notifications on your phone/PC when `build` or `e2e` finishes or escalates.
 
 ---
 

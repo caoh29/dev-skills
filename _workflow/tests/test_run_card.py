@@ -532,3 +532,22 @@ def test_decide_heal_action_convergence_guards():
     assert rc.decide_heal_action("FAIL_PRODUCT", "step 3", "step 3", 1, 2)[0] == "stop"
     # Budget exhausted triggers stop.
     assert rc.decide_heal_action("FAIL_PRODUCT", "step 4", "step 3", 2, 2)[0] == "stop"
+
+
+def test_dev_port_override_and_notify_url_resolution(tmp_path, monkeypatch):
+    cfg = {
+        "worktrees_root": str(tmp_path / ".worktrees"),
+        "projects": {"reckn": {"repos": [{"name": "reckn-backend", "path": str(tmp_path / "reckn-backend")}]}},
+    }
+    _, tabs = rc.build_dev_launch_plan(cfg, "reckn", only_arg="api", port=8001)
+    assert "runserver 0.0.0.0:8001" in tabs[0][2]
+
+    monkeypatch.delenv("RUN_CARD_NOTIFY_URL", raising=False)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "notify.local.md").write_text("# Notify\nhttps://ntfy.sh/test-topic\n", encoding="utf-8")
+    assert rc.resolve_notify_url(tmp_path) == "https://ntfy.sh/test-topic"
+
+    # Simulator lock acquires and cleans up cleanly.
+    with rc.simulator_lock("iPhone 16 Pro", lock_dir=tmp_path) as lf:
+        assert lf.exists()
+    assert not lf.exists()
