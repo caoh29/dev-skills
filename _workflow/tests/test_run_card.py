@@ -511,3 +511,24 @@ def test_extract_e2e_scenario_and_prompt(tmp_path):
     assert "iPhone 16 Pro" in prompt
     assert "Send booking chat message" in prompt
     assert "3745-notes.md" in prompt
+
+
+def test_parse_e2e_verdict_variants():
+    assert rc.parse_e2e_verdict("E2E VERDICT: PASS\nFAILED STEP: none\n") == ("PASS", "")
+    assert rc.parse_e2e_verdict("E2E VERDICT: FAIL_PRODUCT\nFAILED STEP: step 5\n") == ("FAIL_PRODUCT", "step 5")
+    assert rc.parse_e2e_verdict("E2E VERDICT: FAIL_ENV\nFAILED STEP: metro\n") == ("FAIL_ENV", "metro")
+    assert rc.parse_e2e_verdict("E2E VERDICT: BLOCKED\nFAILED STEP: step 1\n") == ("BLOCKED", "step 1")
+    assert rc.parse_e2e_verdict("E2E VERDICT: FAIL (blocked, not a product failure)\n") == ("BLOCKED", "")
+    assert rc.parse_e2e_verdict("no verdict here") == ("UNKNOWN", "")
+
+
+def test_decide_heal_action_convergence_guards():
+    assert rc.decide_heal_action("PASS", "", None, 0, 2)[0] == "done"
+    assert rc.decide_heal_action("BLOCKED", "step 1", None, 0, 2)[0] == "stop"
+    assert rc.decide_heal_action("UNKNOWN", "", None, 0, 2)[0] == "stop"
+    assert rc.decide_heal_action("FAIL_ENV", "metro", None, 0, 2)[0] == "heal_env"
+    assert rc.decide_heal_action("FAIL_PRODUCT", "step 3", None, 0, 2)[0] == "heal_product"
+    # Same step failing twice triggers stagnation stop.
+    assert rc.decide_heal_action("FAIL_PRODUCT", "step 3", "step 3", 1, 2)[0] == "stop"
+    # Budget exhausted triggers stop.
+    assert rc.decide_heal_action("FAIL_PRODUCT", "step 4", "step 3", 2, 2)[0] == "stop"

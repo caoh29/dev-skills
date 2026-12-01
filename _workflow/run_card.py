@@ -1664,7 +1664,8 @@ def build_e2e_prompt(
     )
     notes_line = (
         f"0b. Card handoff notes live at `{notes_path}` — read it first if it exists (contains prior E2E runs, bugs found, fixes landed, and Camilo's confirmations for this card; do not re-ask already-confirmed facts). "
-        f"Before ending this session, append a concise 5-10 bullet `## E2E ({repo_name})` summary to `{notes_path}` (steps passed, exact bugs/blockers left, confirmed test env facts — keep it short, no raw logs).\n"
+        f"Before ending this session, append a concise 5-10 bullet `## E2E ({repo_name})` summary to `{notes_path}` "
+        f"(steps passed, exact bugs/blockers left, confirmed test env facts, and the exact `E2E VERDICT:` + `FAILED STEP:` lines — keep it short, no raw logs).\n"
         if notes_path
         else ""
     )
@@ -1681,11 +1682,70 @@ def build_e2e_prompt(
         f"3. Execute every step in the E2E scenario using `press`/`fill`/`scroll` with `--settle`, verifying named expectations with `wait text`, `is`, `get`, or `find text ... exists`.\n"
         f"4. Capture key screenshots on the Mac into {remote_tmp}/ and copy them to `{evidence_dir}` via `scp`.\n"
         f"5. Always finish with `agent-device close`.\n"
-        f"6. End your response with a clear verdict line: `E2E VERDICT: PASS` or `E2E VERDICT: FAIL` plus bullet evidence of each step.\n"
+        f"6. End your response (and your `{notes_path}` entry) with these exact two lines:\n"
+        f"   E2E VERDICT: PASS | FAIL_PRODUCT | FAIL_ENV | BLOCKED\n"
+        f"   FAILED STEP: <step number/name, or none>\n"
+        f"   (Use FAIL_PRODUCT for code/UI bugs, FAIL_ENV for Metro/Redis/Simulator crashes, BLOCKED for missing business rules/credentials/migrations.)\n"
     )
 
 
-def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+VERDICT_RE = re.compile(r"(?im)^E2E\s+VERDICT\s*:\s*([A-Z_]+)(.*)$")
+FAILED_STEP_RE = re.compile(r"(?im)^FAILED\s+STEP\s*:\s*(.+)$")
+
+
+def parse_e2e_verdict(text: str) -> tuple[str, str]:
+    """Parse the last (verdict, failed_step) from E2E output or notes.
+
+    Returns verdict in {'PASS', 'FAIL_PRODUCT', 'FAIL_ENV', 'BLOCKED', 'UNKNOWN'} and failed_step ('' if none).
+    """
+    verdict = "UNKNOWN"
+    for m in VERDICT_RE.finditer(text or ""):
+        raw = m.group(1).upper()
+        tail = (m.group(2) or "").lower()
+        if raw == "PASS":
+            verdict = "PASS"
+        elif raw in ("FAIL_PRODUCT", "FAIL_ENV", "BLOCKED"):
+            verdict = raw
+        elif raw == "FAIL":
+            verdict = "BLOCKED" if "blocked" in tail else "FAIL_PRODUCT"
+
+    failed_step = ""
+    for m in FAILED_STEP_RE.finditer(text or ""):
+        val = m.group(1).strip()
+        failed_step = "" if val.lower() in ("none", "n/a", "-") else val
+
+    return verdict, failed_step
+
+
+def decide_heal_action(
+    verdict: str,
+    failed_step: str,
+    prev_failed_step: str | None,
+    attempt: int,
+    max_heal: int,
+) -> tuple[str, str]:
+    """Pure convergence decision: returns (action, reason).
+
+    Actions: 'done' | 'heal_product' | 'heal_env' | 'stop'
+    """
+    if verdict == "PASS":
+        return "done", "E2E passed"
+    if verdict == "BLOCKED":
+        return "stop", "blocked on business rule, credentials, or staging prerequisite (escalating to human)"
+    if verdict == "UNKNOWN":
+        return "stop", "no structured E2E VERDICT found (escalating to human)"
+    if attempt >= max_heal:
+        return "stop", f"max-heal budget ({max_heal}) exhausted"
+    if verdict == "FAIL_ENV":
+        return "heal_env", "environment/Metro/Simulator failure; restarting remote Metro and retrying E2E"
+    if verdict == "FAIL_PRODUCT":
+        if failed_step and prev_failed_step and failed_step.lower() == prev_failed_step.lower():
+            return "stop", f"stagnation detected: step '{failed_step}' failed twice in a row"
+        return "heal_product", f"product failure ({failed_step or 'unspecified step'}); launching fix then retrying E2E"
+    return "stop", f"unhandled verdict '{verdict}'"
+
+
+def _cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     mac_cfg = cfg.get("mac_builder") or {}
     mac_repos: dict[str, str] = mac_cfg.get("repos") or {}
     user = mac_cfg.get("user")
@@ -1831,6 +1891,123 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return rc_code
 
 
+def _run_e2e_single_with_verdict(
+    args: argparse.Namespace,
+    cfg: dict[str, Any],
+    notes_path: Path,
+    report_file: Path,
+) -> tuple[int, str, str]:
+    """Run one E2E pass and extract (rc, verdict, failed_step) from report/notes."""
+    rc_code = _cmd_e2e_once(args, cfg)
+    text = ""
+    if notes_path.exists():
+        text += notes_path.read_text(encoding="utf-8", errors="replace") + "\n"
+    if report_file.exists():
+        text += report_file.read_text(encoding="utf-8", errors="replace")
+    verdict, failed_step = parse_e2e_verdict(text)
+    return rc_code, verdict, failed_step
+
+
+def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    """Run mobile E2E QA with optional convergent self-healing loop (--max-heal N)."""
+    max_heal = getattr(args, "max_heal", 0) or 0
+    if max_heal <= 0 or args.dry_run:
+        return _cmd_e2e_once(args, cfg)
+
+    _, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project
+    )
+    branch_prefix = (project_cfg.get("branch_prefix") or "").strip()
+    notes_path = batch_dir / "reports" / f"{args.card_id}-notes.md"
+    report_file = batch_dir / "reports" / f"{args.card_id}-e2e.md"
+
+    mac_cfg = cfg.get("mac_builder") or {}
+    ssh_target = f"{mac_cfg.get('user')}@{args.host or mac_cfg.get('host')}"
+    mac_env = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
+
+    prev_failed_step: str | None = None
+    for attempt in range(max_heal + 1):
+        if attempt > 0:
+            print(f"\n[heal] E2E retry {attempt}/{max_heal} for card {args.card_id}...")
+        run_args = argparse.Namespace(**vars(args))
+        if attempt > 0:
+            # On retries after JS fixes, skip full Xcode rebuild unless native files changed.
+            run_args.skip_build = True
+        rc_code, verdict, failed_step = _run_e2e_single_with_verdict(run_args, cfg, notes_path, report_file)
+        action, reason = decide_heal_action(verdict, failed_step, prev_failed_step, attempt, max_heal)
+        print(f"[heal] attempt={attempt} verdict={verdict} failed_step='{failed_step or 'none'}' -> {action} ({reason})")
+
+        if action == "done":
+            return 0
+        if action == "stop":
+            return rc_code if rc_code != 0 else 1
+
+        if action == "heal_env":
+            # Restart remote Metro cleanly before retrying E2E.
+            _run(["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_env} && pkill -f 'expo start' || true"], check=False, capture=True)
+            continue
+
+        if action == "heal_product":
+            prev_failed_step = failed_step or prev_failed_step
+            wts = [worktree_path(cfg, branch, r["name"]) for r in target_repos]
+            before_shas = {
+                r["name"]: _git(wt if wt.exists() else Path(r["path"]), "rev-parse", "HEAD", check=False).stdout.strip()
+                for r, wt in zip(target_repos, wts)
+            }
+            fix_feedback = (
+                f"Self-heal round {attempt + 1}/{max_heal} after E2E FAIL_PRODUCT "
+                f"(failed step: {failed_step or 'see notes'}). "
+                f"Read {notes_path} for the exact E2E failure, fix the root cause without modifying RED test files, "
+                f"run repo checks, and commit cleanly."
+            )
+            fix_args = argparse.Namespace(
+                card_id=args.card_id,
+                feedback=fix_feedback,
+                project=args.project,
+                repos=None,
+                runtime=args.runtime,
+                model=args.model,
+                effort=args.effort,
+                interactive=args.interactive,
+                herdr=False,
+                no_push=False,
+                dry_run=False,
+            )
+            rc_fix = cmd_fix(fix_args, cfg)
+            if rc_fix != 0:
+                print(f"[heal] fix exited with code {rc_fix}; stopping self-heal.", file=sys.stderr)
+                return rc_fix
+
+            # Convergence guard: verify at least one repo gained a new commit and RED test files stayed untouched.
+            progressed = False
+            for r, wt in zip(target_repos, wts):
+                gdir = wt if wt.exists() else Path(r["path"])
+                after_sha = _git(gdir, "rev-parse", "HEAD", check=False).stdout.strip()
+                if after_sha and after_sha != before_shas.get(r["name"]):
+                    progressed = True
+                gate = check_worktree_gate(r["name"], gdir, card_id=args.card_id, branch_prefix=branch_prefix)
+                if gate.modified_red_files:
+                    print(f"[heal] aborted: fix modified RED test files in {r['name']}: {gate.modified_red_files}", file=sys.stderr)
+                    return 1
+
+            if not progressed:
+                print("[heal] aborted: fix produced no new commits (no convergence).", file=sys.stderr)
+                return 1
+
+            # Sync updated branch onto the Mac before retrying E2E.
+            mac_repos = mac_cfg.get("repos") or {}
+            sel_repo = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)[0]
+            remote_dir = mac_repos[sel_repo]
+            git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
+            _run(
+                ["ssh", "-o", "BatchMode=yes", ssh_target, f"{mac_env} && cd {remote_dir} && {git_ssh} pull --ff-only origin {shlex.quote(branch)}"],
+                check=False,
+                capture=True,
+            )
+
+    return 1
+
+
 def _try_find_prompt(prompts_root: Path, card_id: str, role: str, project: str | None) -> tuple[Path, Path] | None:
     try:
         return find_card_prompt(prompts_root, card_id, role=role, project=project)
@@ -1968,6 +2145,7 @@ def cmd_go(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 scenario=None,
                 skip_build=skip_build,
                 interactive=interactive_mode,
+                max_heal=args.max_heal,
                 dry_run=args.dry_run,
             )
             rc_e = cmd_e2e(e2e_args, cfg)
@@ -2188,6 +2366,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_go.add_argument("--headless", action="store_true", help="Run builder and E2E headless instead of interactive TUI")
     p_go.add_argument("--auto", action="store_true", help="Do not pause between plan and build")
     p_go.add_argument("--with-e2e", action="store_true", help="Run automated Mac Simulator E2E after build")
+    p_go.add_argument("--max-heal", type=int, default=2, help="Max convergent e2e->fix self-heal rounds (default: 2, 0 to disable)")
     p_go.add_argument("--device", default="iPhone 16 Pro", help="iOS Simulator name for --with-e2e")
     p_go.add_argument("--herdr", action="store_true")
     p_go.add_argument("--no-pr", action="store_true")
@@ -2204,6 +2383,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_e2e.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     p_e2e.add_argument("--scenario", help="Override E2E scenario instead of reading decisions/<id>.md")
     p_e2e.add_argument("--skip-build", action="store_true", help="Skip Simulator sync/build (app already running)")
+    p_e2e.add_argument("--max-heal", type=int, default=0, help="Max convergent e2e->fix self-heal rounds (default: 0)")
     p_e2e.add_argument("--interactive", action="store_true", help="Run QA agent in interactive TUI")
     p_e2e.add_argument("--dry-run", action="store_true")
 

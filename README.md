@@ -146,6 +146,7 @@ Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device` 
 
 ```powershell
 run-card e2e 3746                           # boot iPhone 16 Pro Sim, build branch, drive with agent-device
+run-card e2e 3746 --max-heal 2              # convergent self-healing loop (PASS / FAIL_PRODUCT -> fix -> retry / FAIL_ENV -> restart Metro / BLOCKED -> escalate)
 run-card e2e 3746 --skip-build              # app already running on Simulator; run agent-device QA only
 run-card e2e 3746 --device "iPhone 15 Pro"  # pick another Simulator
 ```
