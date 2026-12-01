@@ -551,3 +551,98 @@ def test_dev_port_override_and_notify_url_resolution(tmp_path, monkeypatch):
     with rc.simulator_lock("iPhone 16 Pro", lock_dir=tmp_path) as lf:
         assert lf.exists()
     assert not lf.exists()
+
+
+def test_e2e_mounts_card_and_backend_repos_and_disposable_fixture_policy(tmp_path, capsys):
+    backend_main = tmp_path / "reckn-backend"
+    mobile_main = tmp_path / "customer-expo"
+    backend_main.mkdir()
+    mobile_main.mkdir()
+
+    branch = "RECKN-3744-nav-home-wallet"
+    wt_root = tmp_path / ".worktrees"
+    mobile_wt = wt_root / branch / "customer-expo"
+    mobile_wt.mkdir(parents=True)
+
+    project_cfg = {
+        "repos": [
+            {"name": "reckn-backend", "path": str(backend_main), "kind": "backend"},
+            {"name": "customer-expo", "path": str(mobile_main), "kind": "mobile"},
+        ]
+    }
+    cfg = {
+        "worktrees_root": str(wt_root),
+        "mac_builder": {
+            "user": "appxcaleair",
+            "host": "192.168.40.13",
+            "repos": {"customer-expo": "~/camilo/customer-expo"},
+        },
+        "runtimes": {
+            "claude-max": {"cmd": "claude"},
+            "agy": {"cmd": "agy"},
+        },
+        "projects": {"reckn": project_cfg},
+    }
+
+    # Card only targets mobile, yet backend main checkout is auto-included; mobile uses its worktree.
+    repo_dirs = rc._resolve_e2e_repo_dirs(cfg, project_cfg, branch, [project_cfg["repos"][1]])
+    assert repo_dirs == [("customer-expo", mobile_wt), ("reckn-backend", backend_main)]
+
+    prompt = rc.build_e2e_prompt(
+        "3744",
+        branch,
+        "customer-expo",
+        "appxcaleair@192.168.40.13",
+        "iPhone 16 Pro",
+        "1. Verify settlement",
+        tmp_path / "ev",
+        notes_path=tmp_path / "3744-notes.md",
+        repo_dirs=repo_dirs,
+    )
+    assert "## Local Card Repos (already added via --add-dir)" in prompt
+    assert str(backend_main) in prompt
+    assert str(mobile_wt) in prompt
+    assert "qa-e2e-3744-*@yopmail.com" in prompt
+    assert "never emit bare `FAIL`" in prompt
+
+    # Dry-run checks --add-dir and `--` separator for claude, and --add-dir before -p for agy.
+    batch_dir = tmp_path / "batch"
+    (batch_dir / "decisions").mkdir(parents=True)
+    (batch_dir / "decisions" / "3744.md").write_text("## E2E scenario\n1. Check wallet\n", encoding="utf-8")
+
+    orig_resolve = rc.resolve_card_branch_and_repos
+    rc.resolve_card_branch_and_repos = lambda *_a, **_kw: (
+        "reckn",
+        project_cfg,
+        batch_dir,
+        None,
+        None,
+        branch,
+        [project_cfg["repos"][1]],
+    )
+    try:
+        for rt, expect_sep in (("claude-max", True), ("agy", False)):
+            args = rc.argparse.Namespace(
+                card_id="3744",
+                project="reckn",
+                repo=None,
+                host=None,
+                device="iPhone 16 Pro",
+                scenario=None,
+                runtime=rt,
+                model=None,
+                effort=None,
+                interactive=False,
+                skip_build=True,
+                dry_run=True,
+            )
+            assert rc._cmd_e2e_once(args, cfg) == 0
+            out = capsys.readouterr().out
+            assert "--add-dir" in out
+            assert "reckn-backend" in out
+            if expect_sep:
+                assert " -- <e2e_prompt>" in out
+            else:
+                assert " -p <e2e_prompt>" in out
+    finally:
+        rc.resolve_card_branch_and_repos = orig_resolve

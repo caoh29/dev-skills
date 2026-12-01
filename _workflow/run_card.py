@@ -1790,6 +1790,38 @@ def extract_e2e_scenario(decision_path: Path) -> str | None:
     return body or None
 
 
+def _resolve_e2e_repo_dirs(
+    cfg: dict[str, Any],
+    project_cfg: dict[str, Any],
+    branch: str,
+    target_repos: list[dict[str, Any]],
+) -> list[tuple[str, Path]]:
+    """Return existing local repo dirs for E2E (card repos + project backend, preferring worktrees)."""
+    seen: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    for r in target_repos:
+        name = r.get("name")
+        if name and name not in seen:
+            seen.add(name)
+            candidates.append(r)
+    for r in project_cfg.get("repos") or []:
+        name = r.get("name")
+        if r.get("kind") == "backend" and name and name not in seen:
+            seen.add(name)
+            candidates.append(r)
+
+    resolved: list[tuple[str, Path]] = []
+    for r in candidates:
+        wt = worktree_path(cfg, branch, r["name"])
+        if wt.exists():
+            resolved.append((r["name"], wt))
+        elif r.get("path"):
+            p = Path(r["path"])
+            if p.exists():
+                resolved.append((r["name"], p))
+    return resolved
+
+
 def build_e2e_prompt(
     card_id: str,
     branch: str,
@@ -1800,8 +1832,18 @@ def build_e2e_prompt(
     evidence_dir: Path,
     qa_accounts_path: Path | None = None,
     notes_path: Path | None = None,
+    repo_dirs: list[tuple[str, Path]] | None = None,
 ) -> str:
     remote_tmp = f"/tmp/e2e-{card_id}"
+    repos_block = ""
+    if repo_dirs:
+        repo_lines = "\n".join(f"- `{name}`: `{path}`" for name, path in repo_dirs)
+        repos_block = (
+            f"## Local Card Repos (already added via --add-dir)\n"
+            f"{repo_lines}\n"
+            f"Use these repos to inspect backend/mobile routes and models directly, answer implementation questions from code, "
+            f"or run local backend management commands (e.g. settlement/fixtures) when a step requires it.\n\n"
+        )
     qa_line = (
         f"0. Staging QA test accounts & reusable QA entity mappings live locally at `{qa_accounts_path}` — read it first. "
         f"If Camilo confirms any reusable QA fact during this session (venue login, Colombian venue, display-name <-> email mapping, safe QA venue), "
@@ -1816,23 +1858,32 @@ def build_e2e_prompt(
         if notes_path
         else ""
     )
+    fixture_line = (
+        f"0c. Solve missing QA setup before giving up: reuse existing QA accounts first; if a step requires a state none of them have "
+        f"(e.g. draft profile, hidden organizer, past/finished event), create disposable dev/staging QA fixtures prefixed "
+        f"`qa-e2e-{card_id}-*@yopmail.com` (accounts) or `QA E2E {card_id}` (events/records), or run backend management commands from the local backend repo above. "
+        f"Never touch real users or non-QA venues. Clean up disposable fixtures before closing (or list any leftovers in `{notes_path or 'your report'}`). "
+        f"Reserve `BLOCKED` strictly for unresolved business-rule ambiguities or missing external credentials/secrets.\n"
+    )
     return (
         f"You are running automated mobile E2E QA for card {card_id} ({branch}, repo {repo_name}) "
         f"on the Mac iOS Simulator '{simulator}' over SSH ({ssh_target}).\n\n"
+        f"{repos_block}"
         f"## E2E Scenario (from decisions/{card_id}.md)\n{scenario}\n\n"
         f"## Instructions\n"
         f"{qa_line}"
         f"{notes_line}"
+        f"{fixture_line}"
         f"1. Run all agent-device commands on the Mac via:\n"
         f"   ssh -o BatchMode=yes {ssh_target} 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; agent-device ...'\n"
         f"2. Discover the installed app id if needed (`agent-device apps`), then `agent-device open <app> --foreground`.\n"
         f"3. Execute every step in the E2E scenario using `press`/`fill`/`scroll` with `--settle`, verifying named expectations with `wait text`, `is`, `get`, or `find text ... exists`.\n"
         f"4. Capture key screenshots on the Mac into {remote_tmp}/ and copy them to `{evidence_dir}` via `scp`.\n"
         f"5. Always finish with `agent-device close`.\n"
-        f"6. End your response (and your `{notes_path}` entry) with these exact two lines:\n"
+        f"6. End your response (and your `{notes_path}` entry) with these exact two lines (never emit bare `FAIL`):\n"
         f"   E2E VERDICT: PASS | FAIL_PRODUCT | FAIL_ENV | BLOCKED\n"
         f"   FAILED STEP: <step number/name, or none>\n"
-        f"   (Use FAIL_PRODUCT for code/UI bugs, FAIL_ENV for Metro/Redis/Simulator crashes, BLOCKED for missing business rules/credentials/migrations.)\n"
+        f"   (Use FAIL_PRODUCT for confirmed code/UI bugs, FAIL_ENV for Metro/Redis/Simulator crashes, BLOCKED for unresolved business-rule ambiguities or missing external credentials/secrets.)\n"
     )
 
 
@@ -1900,13 +1951,14 @@ def _cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if not user or not host:
         raise CardError("mac_builder.user and mac_builder.host must be configured in projects.yaml")
 
-    project_key, _, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+    project_key, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
         cfg, args.card_id, role="any", project_arg=args.project
     )
     selected_repos = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)
     repo_name = selected_repos[0]
     remote_dir = mac_repos[repo_name]
     ssh_target = f"{user}@{host}"
+    repo_dirs = _resolve_e2e_repo_dirs(cfg, project_cfg, branch, target_repos)
 
     decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
     scenario = (args.scenario or "").strip() or extract_e2e_scenario(decision_path)
@@ -1960,26 +2012,31 @@ def _cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         evidence_dir,
         qa_accounts_path=qa_accounts_path,
         notes_path=notes_path,
+        repo_dirs=repo_dirs,
     )
     rt_cfg = cfg["runtimes"][runtime_name]
     cmd = str(rt_cfg.get("cmd") or runtime_name)
     env_overrides = {k: os.path.expanduser(str(v)) for k, v in (rt_cfg.get("env") or {}).items()}
     model_args = ["--model", args.model] if args.model else []
     effort_args = ["--effort", args.effort] if args.effort else []
+    add_dir_args: list[str] = []
+    for _, d in repo_dirs:
+        add_dir_args.extend(["--add-dir", str(d)])
 
     if runtime_name == "agy" or cmd == "agy":
         agent_argv = (
-            [cmd, *model_args, *effort_args, "-i", e2e_prompt]
+            [cmd, *model_args, *effort_args, *add_dir_args, "-i", e2e_prompt]
             if args.interactive
-            else [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, "-p", e2e_prompt]
+            else [cmd, "--dangerously-skip-permissions", *model_args, *effort_args, *add_dir_args, "-p", e2e_prompt]
         )
     elif runtime_name == "opencode" or cmd == "opencode":
         agent_argv = [cmd, str(Path(__file__).resolve().parent.parent)] if args.interactive else [cmd, "run", *model_args, "--auto", e2e_prompt]
     else:
+        sep = ["--"] if add_dir_args else []
         agent_argv = (
-            [cmd, *model_args, *effort_args, e2e_prompt]
+            [cmd, *model_args, *effort_args, *add_dir_args, *sep, e2e_prompt]
             if args.interactive
-            else [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, e2e_prompt]
+            else [cmd, "-p", "--permission-mode", "auto", *model_args, *effort_args, *add_dir_args, *sep, e2e_prompt]
         )
 
     print(f"[e2e] card={args.card_id} repo={repo_name} simulator='{args.device}' target={ssh_target} runtime={runtime_name}")
