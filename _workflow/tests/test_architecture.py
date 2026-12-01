@@ -127,3 +127,17 @@ def test_adapters_do_not_import_orchestration_or_commands() -> None:
                 ):
                     violations.append(f"{path.relative_to(WORKFLOW_DIR)}:{lineno} imports forbidden '{target}'")
     assert not violations, "Adapter dependency-direction violations:\n" + "\n".join(violations)
+
+
+def test_workflow_never_sends_automatic_odoo_client_emails() -> None:
+    """Guard against calling Odoo ask_followers / mt_comment from automated _workflow code."""
+    forbidden = ("ask_followers", "mt_comment")
+    violations: list[str] = []
+    for path in sorted(WORKFLOW_DIR.rglob("*.py")):
+        if "__pycache__" in path.parts or "tests" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for token in forbidden:
+            if token in text:
+                violations.append(f"{path.relative_to(WORKFLOW_DIR)} references forbidden '{token}'")
+    assert not violations, "Automatic client-email guard violations:\n" + "\n".join(violations)

@@ -52,6 +52,8 @@ mid = o.post_note(task_id, "<p>English note text.</p>")   # mt_note subtype, no 
 body = o.note_body(mid)                                    # verify with html.unescape on both sides
 ```
 
+**NEVER call `o.ask_followers()` or post `mt_comment` (`Discussions`) automatically** — that emails every follower on the card, including the client, without notifying the sender. Any client-facing Odoo message requires a **separate, explicit manual approval** from Camilo showing the exact recipient list and final text.
+
 Never write `description`. Never delete. There is no unlink in odoo.py, by design.
 
 ## Timesheets

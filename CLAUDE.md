@@ -46,6 +46,7 @@ _workflow/
 5. **Thin entrypoints:** `_workflow/run_card.py`, `_workflow/discord_bridge.py`, and `_workflow/collect_brief.py` only expose the CLI `main()` and any compatibility re-exports.
 6. **Commit discipline:** Conventional commits only (`feat(...)`, `fix(...)`, `refactor(...)`, `docs(...)`, `test(...)`). Never add `Co-Authored-By` or AI attribution. Always update `README.md` when user-facing commands or layout change.
 7. **Secrets:** Never commit tokens, passwords, or `state/**/*.local.*` files.
+8. **No automatic client emails:** `_workflow/` MUST NEVER call `odoo.ask_followers()` or post public Odoo `mt_comment` / `Discussions` comments (always use internal `post_note()` / `mt_note`). Any client-facing message requires a separate, explicit manual approval from Camilo showing exact recipients and final text.
 
 ## Verification Commands
 
