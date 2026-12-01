@@ -1,6 +1,7 @@
 """Unit tests for run_card.py."""
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 from pathlib import Path
@@ -8,6 +9,11 @@ from pathlib import Path
 import pytest
 
 import run_card as rc
+from runcard.adapters import github as github_adapter
+from runcard.adapters import shell as shell_adapter
+from runcard.commands import e2e as e2e_cmd
+from runcard.commands import ios as ios_cmd
+from runcard.commands import ship as ship_cmd
 
 
 # ----------------------------------------------------------------- helpers
@@ -344,10 +350,10 @@ def test_cmd_ios_spawns_wt_tabs_per_repo(monkeypatch, tmp_path):
         },
         "projects": {},
     }
-    monkeypatch.setattr(rc, "_find_branch_for_card", lambda _cfg, _cid: ("RECKN-3742-category-tiles", ["customer-expo"]))
-    monkeypatch.setattr(rc.shutil, "which", lambda cmd: "wt.exe" if cmd == "wt" else None)
+    monkeypatch.setattr(ios_cmd, "find_branch_for_card", lambda _cfg, _cid: ("RECKN-3742-category-tiles", ["customer-expo"]))
+    monkeypatch.setattr(shell_adapter.shutil, "which", lambda cmd: "wt.exe" if cmd == "wt" else None)
     launched: list[list[str]] = []
-    monkeypatch.setattr(rc.subprocess, "Popen", lambda argv: launched.append(argv))
+    monkeypatch.setattr(shell_adapter.subprocess, "Popen", lambda argv: launched.append(argv))
 
     args = rc.build_parser().parse_args(["ios", "3742"])
     assert rc.cmd_ios(args, cfg) == 0
@@ -467,7 +473,7 @@ def test_cmd_ship_blocks_when_no_prs_exist(monkeypatch, tmp_path):
         },
     }
     monkeypatch.setattr(
-        rc,
+        ship_cmd,
         "resolve_card_branch_and_repos",
         lambda *_a, **_kw: (
             "reckn",
@@ -480,8 +486,8 @@ def test_cmd_ship_blocks_when_no_prs_exist(monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(
-        rc,
-        "_run",
+        github_adapter,
+        "run",
         lambda *_a, **_kw: subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no pull requests found"),
     )
     args = rc.build_parser().parse_args(["ship", "3745", "--yes"])
@@ -553,7 +559,7 @@ def test_dev_port_override_and_notify_url_resolution(tmp_path, monkeypatch):
     assert not lf.exists()
 
 
-def test_e2e_mounts_card_and_backend_repos_and_disposable_fixture_policy(tmp_path, capsys):
+def test_e2e_mounts_card_and_backend_repos_and_disposable_fixture_policy(tmp_path, capsys, monkeypatch):
     backend_main = tmp_path / "reckn-backend"
     mobile_main = tmp_path / "customer-expo"
     backend_main.mkdir()
@@ -610,39 +616,39 @@ def test_e2e_mounts_card_and_backend_repos_and_disposable_fixture_policy(tmp_pat
     (batch_dir / "decisions").mkdir(parents=True)
     (batch_dir / "decisions" / "3744.md").write_text("## E2E scenario\n1. Check wallet\n", encoding="utf-8")
 
-    orig_resolve = rc.resolve_card_branch_and_repos
-    rc.resolve_card_branch_and_repos = lambda *_a, **_kw: (
-        "reckn",
-        project_cfg,
-        batch_dir,
-        None,
-        None,
-        branch,
-        [project_cfg["repos"][1]],
+    monkeypatch.setattr(
+        e2e_cmd,
+        "resolve_card_branch_and_repos",
+        lambda *_a, **_kw: (
+            "reckn",
+            project_cfg,
+            batch_dir,
+            None,
+            None,
+            branch,
+            [project_cfg["repos"][1]],
+        ),
     )
-    try:
-        for rt, expect_sep in (("claude-max", True), ("agy", False)):
-            args = rc.argparse.Namespace(
-                card_id="3744",
-                project="reckn",
-                repo=None,
-                host=None,
-                device="iPhone 16 Pro",
-                scenario=None,
-                runtime=rt,
-                model=None,
-                effort=None,
-                interactive=False,
-                skip_build=True,
-                dry_run=True,
-            )
-            assert rc._cmd_e2e_once(args, cfg) == 0
-            out = capsys.readouterr().out
-            assert "--add-dir" in out
-            assert "reckn-backend" in out
-            if expect_sep:
-                assert " -- <e2e_prompt>" in out
-            else:
-                assert " -p <e2e_prompt>" in out
-    finally:
-        rc.resolve_card_branch_and_repos = orig_resolve
+    for rt, expect_sep in (("claude-max", True), ("agy", False)):
+        args = argparse.Namespace(
+            card_id="3744",
+            project="reckn",
+            repo=None,
+            host=None,
+            device="iPhone 16 Pro",
+            scenario=None,
+            runtime=rt,
+            model=None,
+            effort=None,
+            interactive=False,
+            skip_build=True,
+            dry_run=True,
+        )
+        assert rc._cmd_e2e_once(args, cfg) == 0
+        out = capsys.readouterr().out
+        assert "--add-dir" in out
+        assert "reckn-backend" in out
+        if expect_sep:
+            assert " -- <e2e_prompt>" in out
+        else:
+            assert " -p <e2e_prompt>" in out

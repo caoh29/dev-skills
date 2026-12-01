@@ -243,14 +243,19 @@ Configured in `_workflow/projects.yaml`:
 
 ---
 
-## 6. Layout
+## 6. Layout & Architecture
 
+Engineering rules and hexagonal dependency boundaries live in `CLAUDE.md` and are mechanically verified on every test run by `_workflow/tests/test_architecture.py`.
+
+- `CLAUDE.md` — Pragmatic Hexagonal + Screaming Architecture rules (`core/`, `adapters/`, thin CLI facades, module line ceilings).
 - `_workflow/projects.yaml` — projects, Odoo boards, repos, branches, runtimes, Mac builder.
-- `_workflow/collect_brief.py` — deterministic read-only brief → `state/<project>/brief-DATE.md`.
-- `_workflow/run_card.py` + `run-card.ps1` — card lifecycle runner (`go`, `plan`, `build`, `fix`, `check`, `pr`, `dev`, `e2e`, `ios`, `ship`, `status`, `release-check`, `clean`).
+- `_workflow/run_card.py` + `_workflow/runcard/` + `run-card.ps1` — card lifecycle runner (`constants.py`, `core/`, `adapters/`, `commands/`, `cli.py`).
+- `_workflow/discord_bridge.py` + `_workflow/bridge/` + `discord-bridge.ps1` — bi-directional Discord ↔ `herdr` / `run-card` bridge (`constants.py`, `core/`, `adapters/`, `handlers.py`, `app.py`).
+- `_workflow/collect_brief.py` + `_workflow/brief/` — deterministic read-only brief collector (`constants.py`, `core/`, `adapters/`, `runner.py`) → `state/<project>/brief-DATE.md`.
 - `_workflow/test_reckn.py` — deterministic `reckn-backend` test wrapper.
 - `_workflow/release_check.py` — read-only Reck'N staging/prod release preflight.
 - `_workflow/fetch_attachments.py` — Odoo task attachment downloader.
+- `_workflow/tests/` — pytest suite including `test_architecture.py` (line-count and `core/`/`adapters/` import guards).
 - `_workflow/sync_state.md`, `knowledge-routing.md`, `odoo-writes.md` — shared protocols.
 - `state/<project>/` — sprint, daily, ops-log, and facts files (briefs are gitignored).
 - `docs/guia-de-trabajo.html` — visual Spanish workflow reference.

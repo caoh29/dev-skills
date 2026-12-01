@@ -1,0 +1,122 @@
+"""Single-pass mobile E2E runner on the Mac iOS Simulator."""
+from __future__ import annotations
+
+import argparse
+import shlex
+import sys
+from pathlib import Path
+from typing import Any
+
+from runcard.adapters.mac_ssh import build_e2e_prep_cmd, build_metro_cmd, ssh_run
+from runcard.adapters.runtime import build_e2e_command
+from runcard.adapters.shell import run, stream
+from runcard.constants import CardError, METRO_PORT, REPO_ROOT
+from runcard.core.config import get_mac_builder_target, get_runtime_cfg
+from runcard.core.documents import extract_e2e_scenario
+from runcard.core.formatting import format_e2e_report
+from runcard.core.mobile import resolve_e2e_repo_dirs, resolve_ios_repos
+from runcard.core.prompts import build_e2e_prompt
+from runcard.core.resolver import resolve_card_branch_and_repos
+from runcard.core.verdict import parse_e2e_verdict
+
+
+def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    ssh_target, mac_repos = get_mac_builder_target(cfg, host_override=args.host)
+
+    project_key, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+        cfg, args.card_id, role="any", project_arg=args.project
+    )
+    selected_repos = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)
+    repo_name = selected_repos[0]
+    remote_dir = mac_repos[repo_name]
+    repo_dirs = resolve_e2e_repo_dirs(cfg, project_cfg, branch, target_repos)
+
+    decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
+    scenario = (args.scenario or "").strip() or extract_e2e_scenario(decision_path)
+    if not scenario:
+        raise CardError(
+            f"No E2E scenario found in {decision_path}. Pass --scenario '...' or add `## E2E scenario` to the decision record."
+        )
+
+    runtime_name = args.runtime
+    rt_cfg = get_runtime_cfg(cfg, runtime_name)
+
+    evidence_dir = batch_dir / "reports" / f"{args.card_id}-e2e"
+    notes_path = batch_dir / "reports" / f"{args.card_id}-notes.md"
+    qa_accounts_path = REPO_ROOT / "state" / project_key / "qa-accounts.local.md"
+
+    prep_cmd = build_e2e_prep_cmd(args.card_id, remote_dir, branch, args.device)
+    metro_cmd = build_metro_cmd(args.card_id, remote_dir)
+    e2e_prompt = build_e2e_prompt(
+        args.card_id,
+        branch,
+        repo_name,
+        ssh_target,
+        args.device,
+        scenario,
+        evidence_dir,
+        qa_accounts_path=qa_accounts_path,
+        notes_path=notes_path,
+        repo_dirs=repo_dirs,
+    )
+    agent_argv, env_overrides = build_e2e_command(
+        runtime_name,
+        rt_cfg,
+        e2e_prompt,
+        repo_dirs,
+        interactive=args.interactive,
+        model=args.model,
+        effort=args.effort,
+    )
+
+    print(f"[e2e] card={args.card_id} repo={repo_name} simulator='{args.device}' target={ssh_target} runtime={runtime_name}")
+    if args.dry_run:
+        if not args.skip_build:
+            print(f"[dry-run] prep: ssh {ssh_target} {shlex.quote(prep_cmd)}")
+        print(f"[dry-run] agent: {' '.join(shlex.quote(a) for a in agent_argv[:-1])} <e2e_prompt>")
+        print(f"[dry-run] evidence -> {evidence_dir}")
+        return 0
+
+    if not args.skip_build:
+        print(f"[e2e] booting simulator '{args.device}', syncing {branch}, and building {repo_name}...")
+        prep_proc = ssh_run(ssh_target, prep_cmd, capture=False)
+        if prep_proc.returncode != 0:
+            print(f"[e2e] simulator build failed (exit {prep_proc.returncode})", file=sys.stderr)
+            return prep_proc.returncode
+
+    print(f"[e2e] ensuring Metro bundler is running on {ssh_target}:{METRO_PORT}...")
+    ssh_run(ssh_target, metro_cmd, capture=True)
+    print(f"[e2e] launching QA agent ({runtime_name}, mode={'interactive' if args.interactive else 'headless'})...")
+
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    if args.interactive:
+        proc = run(agent_argv, cwd=REPO_ROOT, env=env_overrides, check=False, capture=False)
+        return proc.returncode
+
+    rc_code, captured = stream(agent_argv, cwd=REPO_ROOT, env=env_overrides)
+
+    report_file = batch_dir / "reports" / f"{args.card_id}-e2e.md"
+    report_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file.write_text(
+        format_e2e_report(args.card_id, repo_name, args.device, runtime_name, evidence_dir, captured),
+        encoding="utf-8",
+    )
+    print(f"[e2e] report written to {report_file}")
+    return rc_code
+
+
+def run_e2e_single_with_verdict(
+    args: argparse.Namespace,
+    cfg: dict[str, Any],
+    notes_path: Path,
+    report_file: Path,
+) -> tuple[int, str, str]:
+    """Run one E2E pass and extract (rc, verdict, failed_step) from report/notes."""
+    rc_code = cmd_e2e_once(args, cfg)
+    text = ""
+    if notes_path.exists():
+        text += notes_path.read_text(encoding="utf-8", errors="replace") + "\n"
+    if report_file.exists():
+        text += report_file.read_text(encoding="utf-8", errors="replace")
+    verdict, failed_step = parse_e2e_verdict(text)
+    return rc_code, verdict, failed_step
