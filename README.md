@@ -233,10 +233,13 @@ Configured in `_workflow/projects.yaml`:
 - **`mac_builder`:** `appxcaleair@192.168.40.13` with `customer-expo`, `reckn-host-app`, `888buyer-frontend` and `agent-device` installed globally.
   - If the Mac's LAN IP changes via DHCP (or if you switch to a **Tailscale** IP for remote work), update `mac_builder.host` in `_workflow/projects.yaml` (or pass `--host <ip>`).
   - `run-card ios` & `e2e` automatically inject `/opt/homebrew/bin` into `PATH`, set `LANG=en_US.UTF-8`, rewrite GitHub HTTPS → SSH for `fetch`/`pull` (avoids macOS Keychain `-25308`), and unlock `login.keychain-db` interactively before `pnpm ios` (avoids `codesign errSecInternalComponent`).
-- **Parallelism & push notifications:**
+- **Parallelism, push notifications & Discord Bot (`discord-bridge.ps1`):**
   - `run-card e2e` acquires a per-Simulator lock (`%TEMP%/run-card-sim-<device>.lock`) so parallel cards targeting the same Simulator queue cleanly, or pass `--device "iPhone 15 Pro"` to run two Simulators concurrently.
   - `run-card dev reckn --card <id> --port 8001` runs a second local Django backend on a custom port.
-  - Set `RUN_CARD_NOTIFY_URL` (or put a single URL line in gitignored `state/notify.local.md` — supports **ntfy.sh**, **Discord**, or **Slack** webhooks) to get push notifications on your phone/PC when `build` or `e2e` finishes or escalates.
+  - **One Discord Bot, one channel per project** (`state/discord.local.json`, gitignored):
+    - Outbound: `run-card` posts build/E2E/self-heal updates directly to each project's channel (`#reckn`, `#mi-nomina`, `#888buyer`).
+    - Inbound: run `.\discord-bridge.ps1` to send `!status`, `!release [staging|prod]`, `!pr <id>`, `!fix <id> <msg>`, `!e2e <id> [skip]`, and 2-step `!ship <id>` → `!confirm <id>` from your phone (strictly locked to your `allowed_user_id` + configured channel IDs).
+    - Fallback: webhook / `ntfy.sh` URL via `RUN_CARD_NOTIFY_URL` or `state/[<project>/]notify.local.md`.
 
 ---
 

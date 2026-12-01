@@ -666,7 +666,7 @@ def cmd_plan(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    _, project_cfg, batch_dir, prompt_path, decision, branch, target_repos = resolve_card_branch_and_repos(
+    project_key, project_cfg, batch_dir, prompt_path, decision, branch, target_repos = resolve_card_branch_and_repos(
         cfg, args.card_id, role="builder", project_arg=args.project
     )
     decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
@@ -750,7 +750,11 @@ def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
     if not all(r.passed for r in results):
         print("[build] Quality Gate FAILED. Not pushing or creating PRs.", file=sys.stderr)
-        send_notification(f"run-card build {args.card_id}: GATE FAILED", f"Branch {branch} failed Quality Gate. See {report_path}")
+        send_notification(
+            f"run-card build {args.card_id}: GATE FAILED",
+            f"Branch `{branch}` failed Quality Gate. See `{report_path}`",
+            project=project_key,
+        )
         return 1
 
     if args.no_pr:
@@ -787,7 +791,11 @@ def cmd_build(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             return pr_proc.returncode
         print(f"[pr] {repo_cfg['name']}: created {pr_proc.stdout.strip()}")
 
-    send_notification(f"run-card build {args.card_id}: PASS", f"Draft PR(s) ready on {branch}. Report: {report_path}")
+    send_notification(
+        f"run-card build {args.card_id}: PASS",
+        f"Draft PR(s) ready on `{branch}`. Report: `{report_path}`",
+        project=project_key,
+    )
     return 0
 
 
@@ -970,36 +978,83 @@ def cmd_ios(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 # ----------------------------------------------------------------- notifications & concurrency locks
 
-def resolve_notify_url(repo_root: Path | None = None) -> str | None:
-    """Read notification endpoint from RUN_CARD_NOTIFY_URL or gitignored state/notify.local.md."""
+def load_discord_bot_config(repo_root: Path | None = None) -> dict[str, Any] | None:
+    """Load gitignored state/discord.local.json if present."""
+    root = repo_root or Path(__file__).resolve().parent.parent
+    cfg_file = root / "state" / "discord.local.json"
+    if not cfg_file.is_file():
+        return None
+    try:
+        return json.loads(cfg_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def resolve_notify_url(repo_root: Path | None = None, project: str | None = None) -> str | None:
+    """Read notification webhook/ntfy URL from RUN_CARD_NOTIFY_URL or gitignored state/[<project>/]notify.local.md."""
     env_url = (os.environ.get("RUN_CARD_NOTIFY_URL") or "").strip()
     if env_url:
         return env_url
     root = repo_root or Path(__file__).resolve().parent.parent
-    local_file = root / "state" / "notify.local.md"
-    if local_file.is_file():
-        for line in local_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if s.startswith("http://") or s.startswith("https://"):
-                return s
+    candidates = []
+    if project:
+        candidates.append(root / "state" / project / "notify.local.md")
+    candidates.append(root / "state" / "notify.local.md")
+    for local_file in candidates:
+        if local_file.is_file():
+            for line in local_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if s.startswith("http://") or s.startswith("https://"):
+                    return s
     return None
 
 
-def send_notification(title: str, body: str, url: str | None = None) -> bool:
-    """Send a best-effort push notification to ntfy.sh, Discord webhook, or Slack webhook."""
-    target = url or resolve_notify_url()
+def send_notification(
+    title: str,
+    body: str,
+    url: str | None = None,
+    project: str | None = None,
+    repo_root: Path | None = None,
+) -> bool:
+    """Send a best-effort push notification via Discord Bot REST API (per project), Discord/Slack webhook, or ntfy.sh."""
+    # 1. Prefer the single Discord Bot (1 channel per project) when state/discord.local.json is configured.
+    if not url:
+        bot_cfg = load_discord_bot_config(repo_root)
+        if bot_cfg and bot_cfg.get("bot_token"):
+            channels = bot_cfg.get("channels") or {}
+            channel_id = (channels.get(project) if project else None) or bot_cfg.get("default_channel_id")
+            if channel_id:
+                try:
+                    api_url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
+                    content = f"**{title}**\n{body}"[:1950]
+                    payload = json.dumps({"content": content}).encode("utf-8")
+                    req = urllib.request.Request(
+                        api_url,
+                        data=payload,
+                        headers={
+                            "Authorization": f"Bot {bot_cfg['bot_token']}",
+                            "Content-Type": "application/json",
+                            "User-Agent": "run-card (https://github.com/caoh29/dev-skills, 1.0)",
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=5):
+                        return True
+                except Exception:
+                    pass
+
+    # 2. Fallback to webhook or ntfy.sh URL.
+    target = url or resolve_notify_url(repo_root=repo_root, project=project)
     if not target:
         return False
     try:
         lower = target.lower()
         if "discord.com/api/webhooks" in lower or "discordapp.com/api/webhooks" in lower:
-            payload = json.dumps({"content": f"**{title}**\n{body}"}).encode("utf-8")
+            payload = json.dumps({"content": f"**{title}**\n{body}"[:1950]}).encode("utf-8")
             req = urllib.request.Request(target, data=payload, headers={"Content-Type": "application/json", "User-Agent": "run-card"})
         elif "hooks.slack.com/" in lower:
             payload = json.dumps({"text": f"*{title}*\n{body}"}).encode("utf-8")
             req = urllib.request.Request(target, data=payload, headers={"Content-Type": "application/json"})
         else:
-            # ntfy.sh or generic HTTP text endpoint
             req = urllib.request.Request(
                 target,
                 data=body.encode("utf-8"),
@@ -2014,7 +2069,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             )
             return rc_code
 
-    _, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
+    project_key, project_cfg, batch_dir, _, _, branch, target_repos = resolve_card_branch_and_repos(
         cfg, args.card_id, role="any", project_arg=args.project
     )
     branch_prefix = (project_cfg.get("branch_prefix") or "").strip()
@@ -2038,10 +2093,18 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             print(f"[heal] attempt={attempt} verdict={verdict} failed_step='{failed_step or 'none'}' -> {action} ({reason})")
 
             if action == "done":
-                send_notification(f"run-card e2e {args.card_id}: PASS", f"Passed on attempt {attempt} ({args.device}). Ready for ship.")
+                send_notification(
+                    f"run-card e2e {args.card_id}: PASS",
+                    f"Passed on attempt {attempt} (`{args.device}`). Ready for `!ship {args.card_id}`.",
+                    project=project_key,
+                )
                 return 0
             if action == "stop":
-                send_notification(f"run-card e2e {args.card_id}: {verdict}", f"Stopped: {reason}. Notes: {notes_path}")
+                send_notification(
+                    f"run-card e2e {args.card_id}: {verdict}",
+                    f"Stopped: {reason}. Notes: `{notes_path}`",
+                    project=project_key,
+                )
                 return rc_code if rc_code != 0 else 1
 
             if action == "heal_env":
@@ -2077,7 +2140,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 rc_fix = cmd_fix(fix_args, cfg)
                 if rc_fix != 0:
                     print(f"[heal] fix exited with code {rc_fix}; stopping self-heal.", file=sys.stderr)
-                    send_notification(f"run-card e2e {args.card_id}: HEAL STOPPED", f"fix exited {rc_fix}.")
+                    send_notification(f"run-card e2e {args.card_id}: HEAL STOPPED", f"fix exited {rc_fix}.", project=project_key)
                     return rc_fix
 
                 progressed = False
@@ -2089,12 +2152,16 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                     gate = check_worktree_gate(r["name"], gdir, card_id=args.card_id, branch_prefix=branch_prefix)
                     if gate.modified_red_files:
                         print(f"[heal] aborted: fix modified RED test files in {r['name']}: {gate.modified_red_files}", file=sys.stderr)
-                        send_notification(f"run-card e2e {args.card_id}: RED TAMPERED", f"fix modified RED files in {r['name']}.")
+                        send_notification(
+                            f"run-card e2e {args.card_id}: RED TAMPERED",
+                            f"fix modified RED files in {r['name']}.",
+                            project=project_key,
+                        )
                         return 1
 
                 if not progressed:
                     print("[heal] aborted: fix produced no new commits (no convergence).", file=sys.stderr)
-                    send_notification(f"run-card e2e {args.card_id}: NO PROGRESS", "fix produced no new commits.")
+                    send_notification(f"run-card e2e {args.card_id}: NO PROGRESS", "fix produced no new commits.", project=project_key)
                     return 1
 
                 mac_repos = mac_cfg.get("repos") or {}
