@@ -33,8 +33,9 @@ Odoo: <task_url>
 - Edge cases you hit get tests in **new** files, committed with the code that makes them pass
   (`feat`/`fix`, not `test(...)`, so the RED commit stays the one run-card finds).
 - At least one implementation commit per target repo, after its RED commit.
-- Run the repo checks from the context table, and the decision record's `## E2E scenario` when
-  there is UI.
+- Run the repo checks from the context table. For Web UI, run Playwright locally; for Mobile UI
+  under `run-card`, leave Simulator E2E to `run-card e2e <id>` (Mac iOS Simulator via `agent-device`)
+  so you do not attempt to boot an Android emulator on Windows.
 - Commit per slice: `<type>(<scope>): <what> (<PREFIX>-<id>)`. Leave the working trees clean.
 
 ## Do not

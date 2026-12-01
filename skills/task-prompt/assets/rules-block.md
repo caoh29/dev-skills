@@ -50,9 +50,17 @@ Placeholders:
      the code that makes them pass. If a RED test looks wrong, stop and ask Camilo.
    - Leave every target repo's working tree clean at the end: the gate fails on uncommitted or
      untracked files.
-4. **End-to-end when there is UI.** Web: drive the change with Playwright (the `playwright-cli`
-   skill or `npx playwright`) against the local app. Mobile: drive it with `agent-device` on a
-   simulator or emulator. Attach the evidence (screenshots or the run log) to the final report.
+4. **End-to-end when there is UI.**
+   - **Web:** drive the change with Playwright (the `playwright-cli` skill or `npx playwright`)
+     against the local app.
+   - **Mobile:** runs on the **Mac iOS Simulator (`iPhone 16 Pro`) over SSH via `run-card e2e <id>`
+     using `agent-device`** — never write "Android emulator" (this Windows machine has no Android
+     SDK/emulator). Use staging QA accounts from `state/<project>/qa-accounts.local.md` (never
+     print or hardcode passwords). The Simulator cannot receive real FCM pushes: test push routing
+     through the in-app Notifications list and mark real-device checks (push tap, haptics, camera)
+     as manual physical-iPhone steps.
+   - **Backend-only cards:** write a short API/curl check under `## E2E scenario` (never leave the
+     section empty). Attach evidence (screenshots or run log) to the final report.
 5. **Commits and PRs.**
    - Conventional commits with the card suffix, for example `fix(reports): ... (<PREFIX>-<id>)`,
      one per slice.
@@ -82,4 +90,4 @@ Give Camilo:
 - the branch and PR names;
 - anything still open;
 - the path of the decision record;
-- the Odoo note.
+- a `## Odoo note` section with a short English chatter note (parsed automatically by `run-card ship`).

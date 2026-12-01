@@ -246,3 +246,13 @@ def test_reckn_dashboard_build_is_not_npm_run_build():
     context = (ASSETS / "context-reckn.md").read_text(encoding="utf-8")
     row = next(line for line in context.splitlines() if line.startswith("| `dashboard`"))
     assert "npx react-app-rewired build" in row
+
+
+def test_templates_target_mac_ios_simulator_not_android_emulator():
+    rules = (ASSETS / "rules-block.md").read_text(encoding="utf-8")
+    planner = (ASSETS / "planner.md").read_text(encoding="utf-8")
+    builder = (ASSETS / "builder.md").read_text(encoding="utf-8")
+    assert "Mac iOS Simulator" in rules
+    assert "qa-accounts.local.md" in rules
+    assert "Mac iOS Simulator" in planner
+    assert "run-card e2e <id>" in builder

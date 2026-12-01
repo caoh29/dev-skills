@@ -49,7 +49,11 @@ Base: origin/<integration> @ <target repo shas>
 ```
 
 The first two lines are parsed by run-card: keep them first, one per line, naming only the target
-repos. Write the `## E2E scenario` steps right under that heading.
+repos. Write the `## E2E scenario` steps right under that heading:
+- Mobile UI: target the **Mac iOS Simulator (`iPhone 16 Pro`) with `agent-device`** via
+  `run-card e2e <id>` (never "Android emulator"), name the QA roles from
+  `state/<project>/qa-accounts.local.md` (no passwords), and cover each touched mobile app.
+- Backend-only: write a short API/test verification instead of leaving `## E2E scenario` empty.
 
 ## Done when
 
