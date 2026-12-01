@@ -314,7 +314,7 @@ def hydrate_worktree(repo_path: Path, wt_path: Path) -> list[str]:
     for rel_env in (".env", "backend-django/.env", "frontend-web/.env"):
         src = repo_path / rel_env
         dst = wt_path / rel_env
-        if src.is_file() and not dst.exists():
+        if src.is_file() and (not dst.exists() or src.stat().st_mtime > dst.stat().st_mtime):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             hydrated.append(rel_env)

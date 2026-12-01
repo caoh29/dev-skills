@@ -307,6 +307,13 @@ def test_hydrate_worktree_copies_env_and_links_venv(tmp_path):
     assert (wt / ".env").read_text(encoding="utf-8") == "DEBUG=1\n"
     assert (wt / "env" / "Scripts" / "python.exe").exists()
 
+    # Updating main .env with a newer mtime refreshes the worktree copy.
+    (main_repo / ".env").write_text("DEBUG=2\n", encoding="utf-8")
+    newer = (wt / ".env").stat().st_mtime + 5
+    os.utime(main_repo / ".env", (newer, newer))
+    assert ".env" in rc.hydrate_worktree(main_repo, wt)
+    assert (wt / ".env").read_text(encoding="utf-8") == "DEBUG=2\n"
+
 
 def test_resolve_ios_repos_single_and_multi():
     mac_repos = {
