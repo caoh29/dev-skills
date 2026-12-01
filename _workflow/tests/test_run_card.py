@@ -491,8 +491,16 @@ def test_extract_e2e_scenario_and_prompt(tmp_path):
     assert scenario == "1. Open Entertainer tab\n2. Send booking chat message"
 
     prompt = rc.build_e2e_prompt(
-        "3745", "RECKN-3745-booking-chats", "customer-expo", "appxcaleair@192.168.40.13", "iPhone 16 Pro", scenario, tmp_path / "ev"
+        "3745",
+        "RECKN-3745-booking-chats",
+        "customer-expo",
+        "appxcaleair@192.168.40.13",
+        "iPhone 16 Pro",
+        scenario,
+        tmp_path / "ev",
+        notes_path=tmp_path / "3745-notes.md",
     )
     assert "agent-device" in prompt
     assert "iPhone 16 Pro" in prompt
     assert "Send booking chat message" in prompt
+    assert "3745-notes.md" in prompt

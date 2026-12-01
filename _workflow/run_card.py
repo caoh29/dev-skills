@@ -1312,6 +1312,7 @@ def build_fix_command(
     herdr_available: bool | None = None,
     model: str | None = None,
     effort: str | None = None,
+    notes_path: Path | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Build (argv, env_overrides) for a QA iteration session on an existing card worktree."""
     cmd = str(runtime_cfg.get("cmd") or runtime_name)
@@ -1326,15 +1327,21 @@ def build_fix_command(
     effort_args: list[str] = ["--effort", effort] if effort else []
 
     dec_ref = f"Context: {decision_path}. " if decision_path.exists() else ""
+    notes_ref = (
+        f"Handoff notes: read `{notes_path}` first if it exists (contains prior E2E findings, bugs, and confirmations); "
+        f"before finishing, append a concise 3-6 bullet `## Fix (<timestamp>)` summary (what changed + commit SHA) to `{notes_path}` so the next E2E session has full context without bloat. "
+        if notes_path
+        else ""
+    )
     if feedback:
         prompt_arg = (
-            f"QA iteration on branch {branch}. {dec_ref}"
+            f"QA iteration on branch {branch}. {dec_ref}{notes_ref}"
             f"Apply this feedback, add/update tests as needed, run repo checks, and commit cleanly: {feedback}"
         )
     else:
         prompt_arg = (
-            f"QA iteration on branch {branch}. {dec_ref}"
-            f"Inspect git log and git status, then wait for Camilo's QA feedback."
+            f"QA iteration on branch {branch}. {dec_ref}{notes_ref}"
+            f"Inspect git log, git status, and the handoff notes, then address the open bugs or wait for Camilo's QA feedback."
         )
 
     if runtime_name == "agy" or cmd == "agy":
@@ -1377,6 +1384,7 @@ def cmd_fix(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     ]
     primary_dir, extra_dirs = wts[0], wts[1:]
     decision_path = batch_dir / "decisions" / f"{args.card_id}.md"
+    notes_path = batch_dir / "reports" / f"{args.card_id}-notes.md"
     interactive = args.interactive or not args.feedback
 
     argv, env_overrides = build_fix_command(
@@ -1391,6 +1399,7 @@ def cmd_fix(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         use_herdr=args.herdr,
         model=args.model,
         effort=args.effort,
+        notes_path=notes_path,
     )
 
     print(f"[fix] card={args.card_id} branch={branch} mode={'interactive' if interactive else 'headless'} runtime={runtime_name}")
@@ -1643,12 +1652,20 @@ def build_e2e_prompt(
     scenario: str,
     evidence_dir: Path,
     qa_accounts_path: Path | None = None,
+    notes_path: Path | None = None,
 ) -> str:
     remote_tmp = f"/tmp/e2e-{card_id}"
     qa_line = (
-        f"0. Staging QA test accounts are stored locally at `{qa_accounts_path}` — read it to sign in. "
-        f"NEVER print passwords in your report or screenshots.\n"
+        f"0. Staging QA test accounts & reusable QA entity mappings live locally at `{qa_accounts_path}` — read it first. "
+        f"If Camilo confirms any reusable QA fact during this session (venue login, Colombian venue, display-name <-> email mapping, safe QA venue), "
+        f"update `{qa_accounts_path}` immediately so future runs never re-ask. NEVER print passwords in reports or screenshots.\n"
         if qa_accounts_path and qa_accounts_path.exists()
+        else ""
+    )
+    notes_line = (
+        f"0b. Card handoff notes live at `{notes_path}` — read it first if it exists (contains prior E2E runs, bugs found, fixes landed, and Camilo's confirmations for this card; do not re-ask already-confirmed facts). "
+        f"Before ending this session, append a concise 5-10 bullet `## E2E ({repo_name})` summary to `{notes_path}` (steps passed, exact bugs/blockers left, confirmed test env facts — keep it short, no raw logs).\n"
+        if notes_path
         else ""
     )
     return (
@@ -1657,6 +1674,7 @@ def build_e2e_prompt(
         f"## E2E Scenario (from decisions/{card_id}.md)\n{scenario}\n\n"
         f"## Instructions\n"
         f"{qa_line}"
+        f"{notes_line}"
         f"1. Run all agent-device commands on the Mac via:\n"
         f"   ssh -o BatchMode=yes {ssh_target} 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; agent-device ...'\n"
         f"2. Discover the installed app id if needed (`agent-device apps`), then `agent-device open <app> --foreground`.\n"
@@ -1695,6 +1713,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise CardError(f"Unknown runtime '{runtime_name}'")
 
     evidence_dir = batch_dir / "reports" / f"{args.card_id}-e2e"
+    notes_path = batch_dir / "reports" / f"{args.card_id}-notes.md"
     qa_accounts_path = Path(__file__).resolve().parent.parent / "state" / project_key / "qa-accounts.local.md"
     mac_env = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
     git_ssh = "git -c url.git@github.com:.insteadOf=https://github.com/"
@@ -1733,6 +1752,7 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         scenario,
         evidence_dir,
         qa_accounts_path=qa_accounts_path,
+        notes_path=notes_path,
     )
     rt_cfg = cfg["runtimes"][runtime_name]
     cmd = str(rt_cfg.get("cmd") or runtime_name)

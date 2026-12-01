@@ -142,7 +142,7 @@ run-card dev buyer
 run-card dev buyer --only backend
 ```
 
-Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device` (reads `## E2E scenario` from `decisions/<id>.md`, no Xcode signing or screen unlock needed, copies screenshots to `<batch>/reports/<id>-e2e/`):
+Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device` (reads `## E2E scenario` from `decisions/<id>.md`, reads/appends compact handoff bullets in `<batch>/reports/<id>-notes.md` shared with `fix` so follow-up runs never lose context, updates reusable QA mappings in `state/<project>/qa-accounts.local.md`, and copies screenshots to `<batch>/reports/<id>-e2e/`):
 
 ```powershell
 run-card e2e 3746                           # boot iPhone 16 Pro Sim, build branch, drive with agent-device
