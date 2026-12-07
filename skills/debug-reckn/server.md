@@ -31,7 +31,8 @@ Host reckn-dev
 | Edge | AWS ALB (`reckn-lb-…elb.amazonaws.com` in `ALLOWED_HOSTS`) → EC2 `:8000`; ALB health `GET /health/alb` |
 | Processes | PM2 (`ecosystem.config.js`): `reckn-backend` (`sync_ticket_stock`, then Gunicorn + Uvicorn workers, 4 workers, `--timeout 0`), `reckn-worker` (Celery), `reckn-beat` (Celery beat). `time: true` prefixes every line with a timestamp |
 | Logs | `~/.pm2/logs/reckn-{backend,worker,beat}-{out,error}.log`. Django logs only to the console (`StreamHandler`), so PM2 files are the app log; Gunicorn access lines are in `reckn-backend-out.log` |
-| Checkout and `.env` | `$C` = `$RUNNER_WORKSPACE/reckn-backend/` with `.env` written by the Infisical step on every deploy; virtualenv at `$RUNNER_WORKSPACE/venv` (**verify on first run**: `ls -d ~/actions-runner/_work/*/*/ 2>/dev/null`) |
+| Checkout and `.env` | prod `$C` = `/home/ubuntu/reckn-runner/_work/reckn-backend/reckn-backend` (`.env` written by the Infisical step on every deploy), virtualenv `/home/ubuntu/reckn-runner/_work/reckn-backend/venv`; runner and PM2 run as `ubuntu` |
+| HTTP access log | nginx in front of Gunicorn: prod `/var/log/nginx/access.log*`, staging `/var/log/nginx/reckin_access.log*` (14 days, readable by `ubuntu`). Each line ends with `"<user-agent>" xff="<client-ip>"`: `ReckN/<build>` = customer iOS, `ReckNHost/<build>` = host app, `okhttp` = Android. Read with `zcat -f` and pipes only; a remote `>` (even to `/tmp`) is denied |
 | Database | Postgres from `DATABASE_HOST` in that `.env`. A CA bundle `us-east-1-bundle.pem` ships in `Reckn/settings/`, which suggests RDS (**verify on first run**: host name ends in `rds.amazonaws.com` or is local) |
 | Broker, cache | RabbitMQ (`BROKER_URL`), Redis (`REDIS_URL`): local services or managed (**verify on first run**) |
 | Media | S3 bucket from `AWS_STORAGE_BUCKET_NAME`, `us-east-1` |

@@ -13,7 +13,7 @@ C='~/actions-runner/_work/reckn-backend/reckn-backend'   # verify on first run (
   -P pager=off -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY' -c 'SHOW transaction_read_only' -c '<SELECT …>' -c 'ROLLBACK'"
 ```
 
-- **Verify on first run:** `psql` exists on the box (`command -v psql`), the `.env` sources cleanly, and whether `DATABASE_HOST` is RDS (then use `PGSSLMODE=require`) or local.
+- **Confirmed:** the prod `.env` sources cleanly, but `psql` is **not installed** on the box, and `manage.py dbshell`/`shell` are denied. A DB read in investigate mode needs Camilo to install a client or run the query himself. Still to verify: whether `DATABASE_HOST` is RDS (then `PGSSLMODE=require`).
 - `SELECT` only. Never `pg_dump` in investigate mode: it is denied, and a dump of these tables is a copy of every user's PII.
 - Select ids, states, flags, counts and timestamps (UTC). Table names are Django defaults `<app>_<model>` (`users_user`, `orders_order`, …): **verify on first run** with `-c '\dt'`.
 - Fix mode writes follow [fix-mode.md](fix-mode.md), never this page alone.
