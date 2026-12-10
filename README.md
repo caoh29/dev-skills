@@ -49,6 +49,7 @@ After running `./install.ps1` once, `run-card` is installed globally at `~/.loca
 | `run-card fix <id> [msg]` | Iterate on QA feedback in the same worktree (headless + auto-push, or interactive if no message) |
 | `run-card ship <id>` | Verify PR CI checks, single `[y/N]` gate → ready & `--merge` PRs → pull `dev` → Odoo chatter + `In Review` → Engram → `clean` |
 | `run-card status` | Live Markdown table of all active `.worktrees/`, commits ahead, PR state, and CI checks (`--no-pr` for instant local) |
+| `run-card demo-pack` | Weekly Friday demo script (`MD` + interactive `HTML` gallery with key E2E screenshots grouped by role, `--open`) |
 | `run-card release-check` | Read-only Reck'N preflight (`--target staging\|prod`): commits, cards, Django migrations, new env var names, mobile impact, open PRs |
 | `run-card clean <id>` | Remove card worktree(s) cleanly (unlinks venv junctions safely, tolerates locked Windows `node_modules`) and prunes Git |
 

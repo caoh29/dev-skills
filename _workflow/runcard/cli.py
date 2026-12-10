@@ -7,6 +7,7 @@ from pathlib import Path
 
 from runcard.commands.build import cmd_build
 from runcard.commands.check_pr import cmd_check, cmd_clean, cmd_pr
+from runcard.commands.demo_pack import cmd_demo_pack
 from runcard.commands.dev import cmd_dev
 from runcard.commands.e2e_heal import cmd_e2e
 from runcard.commands.fix import cmd_fix
@@ -162,6 +163,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--force", action="store_true")
     p_clean.add_argument("--dry-run", action="store_true")
 
+    p_demo = sub.add_parser("demo-pack", help="Generate weekly Friday demo script (MD + HTML gallery) from merged PRs.")
+    p_demo.add_argument("--project", default="reckn", choices=PROJECT_CHOICES)
+    p_demo.add_argument("--since", help="Start date YYYY-MM-DD (default: 7 days ago)")
+    p_demo.add_argument("--max-shots", type=int, help="Max E2E screenshots per card (default: 4)")
+    p_demo.add_argument("--all-authors", action="store_true", help="Include teammates' merged PRs too")
+    p_demo.add_argument("--out", help="Optional output directory (default: state/<project>)")
+    p_demo.add_argument("--open", action="store_true", help="Open the HTML demo deck in your browser")
+
     return parser
 
 
@@ -173,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         "go": cmd_go, "e2e": cmd_e2e, "plan": cmd_plan, "build": cmd_build,
         "fix": cmd_fix, "check": cmd_check, "ios": cmd_ios, "dev": cmd_dev,
         "pr": cmd_pr, "ship": cmd_ship, "status": cmd_status, "clean": cmd_clean,
+        "demo-pack": cmd_demo_pack,
     }
     if args.command == "release-check":
         import release_check  # local sibling module
