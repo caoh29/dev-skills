@@ -10,6 +10,7 @@ WORKFLOW_DIR = PACKAGE_DIR.parent
 REPO_ROOT = WORKFLOW_DIR.parent
 RUN_CARD_SCRIPT = WORKFLOW_DIR / "run_card.py"
 DEFAULT_CONFIG = WORKFLOW_DIR / "projects.yaml"
+SUITES_DIR = WORKFLOW_DIR / "suites"
 DEFAULT_WIKI_ROOT = "C:/Users/crono/GIT/appxcale/llm-wiki"
 
 PROJECT_PREFIXES: tuple[tuple[str, str], ...] = (
@@ -36,6 +37,7 @@ MAC_METRO_PORTS: dict[str, int] = {
 }
 FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 SCREENSHOT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+VIDEO_EXTS = frozenset({".mp4", ".mov"})
 DEFAULT_DEMO_DAYS = 7
 DEFAULT_DEMO_MAX_SHOTS = 4
 DEMO_ROLE_ORDER: tuple[str, ...] = (
@@ -83,6 +85,8 @@ ODOO_NOTE_RE = re.compile(r"(?im)^#{2,4}\s*Odoo(?:\s+note)?\s*\n+(.+?)(?=\n#{1,4
 E2E_SCENARIO_RE = re.compile(r"(?im)^##\s*E2E\s+scenario\s*\n+(.+?)(?=\n##\s|\Z)", re.DOTALL)
 VENV_ACTIVATE_RE = re.compile(r"\.\s+\.\\([^\s;]+activate\.ps1)", re.IGNORECASE)
 RUNSERVER_PORT_RE = re.compile(r"\brunserver(?:\s+(?:[\d.\[\]:A-Za-z-]+:)?(\d+))?")
+TRACK_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+DEMO_VIDEOS_DIR_RE = re.compile(r"^demo-(\d{4}-\d{2}-\d{2})-videos$")
 
 FAILING_CHECK_CONCLUSIONS = frozenset({
     "FAILURE",

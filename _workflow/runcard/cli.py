@@ -7,6 +7,7 @@ from runcard.cli_args import build_parser
 from runcard.commands.build import cmd_build
 from runcard.commands.check_pr import cmd_check, cmd_pr
 from runcard.commands.clean import cmd_clean
+from runcard.commands.demo_e2e import cmd_demo_e2e
 from runcard.commands.demo_pack import cmd_demo_pack
 from runcard.commands.dev import cmd_dev
 from runcard.commands.e2e_heal import cmd_e2e
@@ -28,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         "go": cmd_go, "e2e": cmd_e2e, "plan": cmd_plan, "build": cmd_build,
         "fix": cmd_fix, "check": cmd_check, "ios": cmd_ios, "dev": cmd_dev,
         "pr": cmd_pr, "ship": cmd_ship, "status": cmd_status, "clean": cmd_clean,
-        "demo-pack": cmd_demo_pack,
+        "demo-pack": cmd_demo_pack, "demo-e2e": cmd_demo_e2e,
     }
     if args.command == "release-check":
         import release_check  # local sibling module

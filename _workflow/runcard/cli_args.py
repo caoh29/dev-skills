@@ -160,4 +160,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--out", help="Optional output directory (default: state/<project>)")
     p_demo.add_argument("--open", action="store_true", help="Open the HTML demo deck in your browser")
 
+    p_de2e = sub.add_parser("demo-e2e", help="Run video-recorded E2E demo/regression suites on dev and embed into demo-pack.")
+    p_de2e.add_argument("--project", default="reckn", choices=PROJECT_CHOICES)
+    p_de2e.add_argument("--list", action="store_true", help="List available demo-E2E suites and tracks")
+    p_de2e.add_argument("--suite", help="Comma-separated suite names (e.g. pos,events)")
+    p_de2e.add_argument("--track", help="Comma-separated track IDs")
+    p_de2e.add_argument("--all", action="store_true", help="Run all non-opt-in suites")
+    p_de2e.add_argument("--include-opt-in", action="store_true", help="Include opt-in tracks (e.g. disposable Brand smoke)")
+    p_de2e.add_argument("--gaps", action="store_true", help="Also run weekly demo-pack mobile cards with 0 E2E screenshots")
+    p_de2e.add_argument("--since", help="Start date YYYY-MM-DD for --gaps and demo-pack refresh")
+    p_de2e.add_argument("--runtime", default="agy", choices=E2E_RUNTIME_CHOICES)
+    p_de2e.add_argument("--model", help="Override model for QA agent")
+    p_de2e.add_argument("--effort", choices=EFFORT_CHOICES)
+    p_de2e.add_argument("--device", default=DEFAULT_SIMULATOR, help=f"iOS Simulator name (default: {DEFAULT_SIMULATOR})")
+    p_de2e.add_argument("--host", help="Override Mac host/IP")
+    p_de2e.add_argument("--skip-build", action="store_true", help="Skip Simulator sync/build on dev")
+    p_de2e.add_argument("--open", action="store_true", help="Open refreshed demo-pack HTML after run")
+    p_de2e.add_argument("--dry-run", action="store_true")
+
     return parser

@@ -1,0 +1,20 @@
+suite: i18n
+description: Bilingual EN <-> ES verification across customer-expo and reckn-host-app with COP & USD formatting.
+tracks:
+  - id: i18n-en-es-customer-host
+    title: "EN <-> ES Language Switch & Zero Raw Translation Keys (Customer & Host)"
+    apps:
+      - customer-expo
+      - reckn-host-app
+    roles: "arduin5 (Customer) + alextestcolombia@yopmail.com (Host Venue 9286, see state/reckn/qa-accounts.local.md)"
+    currency: "COP & USD"
+    lang: "EN <-> ES"
+    caveats:
+      - "Always restore both apps back to EN at the end of the track."
+      - "Check carefully for untranslated dotted i18n keys (e.g. `wallet.xxx`) or malformed COP decimals."
+    steps:
+      - "In customer-expo as arduin5, switch language from EN to ES."
+      - "Inspect bottom tabs, wallet (USD & COP), tickets, orders, and events verifying Spanish copy, COP formatting, and zero raw i18n keys."
+      - "Switch to reckn-host-app as alextestcolombia@yopmail.com (Venue 9286) and switch language from EN to ES."
+      - "Inspect Host orders, menu, events, and settings screens verifying Spanish copy, COP formatting, and zero raw i18n keys."
+      - "Restore both customer-expo and reckn-host-app back to EN and confirm English labels return."

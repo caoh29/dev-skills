@@ -51,7 +51,8 @@ After running `./install.ps1` once, `run-card` is installed globally at `~/.loca
 | `run-card fix <id> [msg]` | Iterate on QA feedback in the same worktree (headless + auto-push, or interactive if no message) |
 | `run-card ship <id>` | Verify PR CI checks + multi-repo PR completeness (`--allow-partial`), single `[y/N]` gate → merge PRs → pull `dev` → Odoo `In Review` → Engram → `clean` |
 | `run-card status` | Live Markdown table of all active `.worktrees/`, commits ahead, PR state, and CI checks (`--no-pr` for instant local) |
-| `run-card demo-pack` | Weekly Friday demo script (`MD` + interactive `HTML` gallery with key E2E screenshots grouped by role, `--open`) |
+| `run-card demo-pack` | Weekly Friday demo script (`MD` + interactive `HTML` gallery with key E2E screenshots & recorded videos grouped by role, `--open`) |
+| `run-card demo-e2e` | Video-recorded E2E demo & regression suites on `dev` (`--list`, `--suite`, `--track`, `--all`, `--gaps`, `--skip-build`, `--open`) |
 | `run-card release-check` | Read-only Reck'N preflight (`--target staging\|prod`): commits, cards, Django migrations, new env var names, mobile impact, open PRs |
 | `run-card clean [<id> \| --merged]` | Remove card worktree(s) or sweep merged/orphaned worktrees safely (unlinks NTFS junctions first, handles long Windows paths via `\\?\`) and prune Git |
 
@@ -208,12 +209,21 @@ What `ship` does after you confirm `y`:
 5. Removes the card's worktrees safely (unlinks `node_modules` / `env` / `venv` NTFS junctions before removal so main checkout packages are never touched, falls back to `cmd /c rd /s /q "\\?\<abs>"` for deep Windows paths, prunes Git, and deletes empty `<branch>` folders).
 
 ### Step F — Weekly Demo Prep, Sanity Check & Releases
-- **Weekly Friday demo pack (`demo-pack`):** run on Thursday afternoon to review everything you shipped this week in one 15-minute dry-run grouped by user role (Entertainer / Organizer / Host / Dashboard / Customer), with clickable E2E screenshots, caveats, and a warning list of any cards with 0 E2E shots:
+- **Weekly Friday demo pack (`demo-pack`):** run on Thursday afternoon to review everything you shipped this week in one 15-minute dry-run grouped by user role (Entertainer / Organizer / Host / Dashboard / Customer), with clickable E2E screenshots, embedded demo E2E videos, caveats, and a warning list of any cards with 0 E2E shots:
   ```powershell
   run-card demo-pack --open                            # last 7 days for reckn -> state/reckn/demo-YYYY-MM-DD.{md,html} and open in browser
   run-card demo-pack --since 2026-12-04 --open         # custom start date
   run-card demo-pack --project nomina --open           # Mi Nómina weekly demo pack
   run-card demo-pack --all-authors --max-shots 6       # include teammates' merged PRs & up to 6 screenshots/card
+  ```
+- **Video-recorded Demo & Regression E2E on `dev` (`demo-e2e`):** runs declarative suites under `_workflow/suites/<project>/*.yaml` on the Mac iOS Simulator (1 fresh agent session per track), records `.mp4` videos via `agent-device record`, saves a summary in `state/<project>/demo-YYYY-MM-DD-e2e.md`, and refreshes `demo-YYYY-MM-DD.html` with embedded `<video>` players:
+  ```powershell
+  run-card demo-e2e --list                             # list all suites & tracks (pos, events, modes, host, i18n)
+  run-card demo-e2e --suite pos --open                 # run POS suite on dev and open refreshed demo HTML
+  run-card demo-e2e --suite events --skip-build --open # run Events suite reusing already-built Simulator app
+  run-card demo-e2e --suite modes --skip-build         # run Entertainer/ESP/Payouts tracks (add --include-opt-in for Brand smoke)
+  run-card demo-e2e --gaps --skip-build --open         # record videos for weekly demo-pack cards that had 0 E2E shots
+  run-card demo-e2e --all --open                       # run all non-opt-in suites on dev end-to-end
   ```
 - **Post-merge on `dev`:** for complex or multi-repo cards, do a quick smoke check on merged `dev` to verify integration with teammates' recent merges.
 - **Release preflight (`release-check`):**

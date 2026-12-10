@@ -1,0 +1,35 @@
+suite: host
+description: Host app operations for Venue 110 (orders, menu, coupons, checked-in users, events, partners, ticketing).
+tracks:
+  - id: host-orders-menu-coupons
+    title: "Host Orders Tabs, Menu Management, Coupons, Checked-In Users & Settings"
+    apps:
+      - reckn-host-app
+    roles: "info@appxcale.com (Host Venue 110, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "Cancel out of createCouponScreen instead of persisting a coupon, or clean up if created."
+      - "reckn-host-app uses Metro port 8082."
+    steps:
+      - "Open reckn-host-app as info@appxcale.com (Venue 110) and cycle through ordersScreen tabs."
+      - "Navigate to menuManagementScreen and menuItemsScreen confirming categories and items load cleanly."
+      - "Open couponsScreen, enter createCouponScreen to verify fields, then cancel cleanly."
+      - "Open CheckedInUsersScreen and verify checked-in list / empty state renders cleanly."
+      - "Open settingsScreen and inspect Billing, Areas, and PartnerRequests sections."
+
+  - id: host-events-partners-ticketing
+    title: "Host Events, Ticketing, Attendees, External Partners, Entertainers & Requests"
+    apps:
+      - reckn-host-app
+    roles: "info@appxcale.com (Host Venue 110, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "reckn-host-app uses Metro port 8082."
+    steps:
+      - "In reckn-host-app as info@appxcale.com (Venue 110), open eventsScreen and drill into eventDetailScreen."
+      - "Inspect HostTicketsScreen and AtendeesScreen confirming counts and rows render without errors."
+      - "Open ExternalPartnersScreen, then browse FindEntertainerScreen and EntertainerProfileScreen."
+      - "Open EntertainerOffersScreen and verify offer tabs/cards."
+      - "Open CelebrateWithUsScreen and HostAnEventScreen confirming request lists load cleanly."

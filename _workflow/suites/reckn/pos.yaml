@@ -1,0 +1,70 @@
+suite: pos
+description: POS orders (USD/Stripe and COP/Wompi), vouchers/coupons, Open Tab lifecycle, and Wallet flows.
+tracks:
+  - id: pos-usd-order-voucher
+    title: "USD Order with Tip, Voucher/Coupon & Stripe Checkout"
+    apps:
+      - customer-expo
+    roles: "arduin5 (Customer, see state/reckn/qa-accounts.local.md) + Venue 110 (USD)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "Use Stripe PaymentSheet test card (4242...) in dev/staging sandbox only."
+      - "Never call POST /api/v1/signin for an active simulator user; read authtoken.Token in Django shell if API verification is needed."
+    steps:
+      - "Ensure customer-expo is logged in as arduin5 in EN and check in to Venue 110 (restaurant/110)."
+      - "Open restaurant/110 menu, add an item to cart, and verify USD price formatting."
+      - "Proceed to checkout with Pay per order, select a tip, and apply an eligible voucher or coupon."
+      - "Complete payment via Stripe PaymentSheet using the sandbox test card."
+      - "Verify navigation to orders/[id] showing the paid order, tip, discount breakdown, and settled status."
+
+  - id: pos-cop-order-wompi
+    title: "COP Order with Whole-Peso Formatting & Wompi Sandbox"
+    apps:
+      - customer-expo
+    roles: "arduin5 (Customer, see state/reckn/qa-accounts.local.md) + Venue 9286 (COP)"
+    currency: COP
+    lang: ES
+    caveats:
+      - "Avoid arduin3 checkout at venue 9286; always use arduin5 for Colombian Wompi checkout."
+      - "Restore language to EN at the end of the track if changed."
+    steps:
+      - "Switch customer-expo language to ES and navigate to Venue 9286 menu (restaurant/9286/menu)."
+      - "Verify whole-peso COP price formatting (no spurious decimals) across menu items and cart."
+      - "Add an item to cart and proceed to checkout via Wompi."
+      - "Complete the Wompi sandbox WebView approval flow."
+      - "Confirm settled order state on orders/[id] with COP totals and restore EN if needed."
+
+  - id: pos-open-tab-lifecycle
+    title: "Open Tab Multi-Round Customer & Host Settlement Lifecycle"
+    apps:
+      - customer-expo
+      - reckn-host-app
+    roles: "arduin5 (Customer) + info@appxcale.com (Host Venue 110, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "Use fixed Metro ports: customer-expo on :8081 and reckn-host-app on :8082."
+      - "Never call POST /api/v1/signin for an active simulator user; both apps keep independent sessions."
+    steps:
+      - "In customer-expo as arduin5 at Venue 110, start an Open Tab with round 1 item(s) and confirm open-tab/[id]."
+      - "Add round 2 item(s) to the active open tab and verify updated running subtotal on open-tab/[id]."
+      - "Switch to reckn-host-app logged in as info@appxcale.com (Venue 110) and open home/OpenTabs."
+      - "Open the active tab in OpenTabDetail and verify both rounds and line items match."
+      - "Close and settle the open tab, then confirm settled state in Host and Customer views."
+
+  - id: pos-wallet-coupons-vouchers
+    title: "Wallet USD/COP Switcher, Transactions, Coupons, Vouchers & Recharge"
+    apps:
+      - customer-expo
+    roles: "arduin5 (Customer, see state/reckn/qa-accounts.local.md)"
+    currency: "USD & COP"
+    lang: EN
+    caveats:
+      - "Do not execute a live charge on wallet/recharge unless using sandbox test card; verifying the recharge sheet and amounts is sufficient."
+    steps:
+      - "Open wallet in customer-expo as arduin5 and toggle the currency selector between USD and COP."
+      - "Open wallet/transactions and confirm entries render cleanly for both currencies."
+      - "Open wallet/coupons and verify active/available coupon cards render without layout clipping."
+      - "Navigate to affiliates/vouchers and affiliates/referral and verify voucher list and referral code/share view."
+      - "Open the wallet/recharge sheet, confirm preset amounts and payment controls render, then dismiss cleanly."

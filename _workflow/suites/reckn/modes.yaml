@@ -1,0 +1,72 @@
+suite: modes
+description: Multi-mode switcher (Entertainer, ESP, opt-in Brand) and Payouts / Wallet Withdraw eligibility.
+tracks:
+  - id: modes-switcher-entertainer
+    title: "Mode Switcher, Entertainer Hub, Packages (USD/COP), Apply & Link-in-Bio"
+    apps:
+      - customer-expo
+    roles: "arduin5 (Entertainer mode, see state/reckn/qa-accounts.local.md)"
+    currency: "USD & COP"
+    lang: EN
+    caveats:
+      - "EXPO_PUBLIC_MODES_ENABLED=True is required on Metro (:8081) for mode switcher and mode hubs."
+      - "Withdraw any test gig application before finishing so no stale application remains."
+    steps:
+      - "In customer-expo as arduin5, open the avatar mode switcher and switch to Entertainer mode."
+      - "Verify Entertainer dashboard loads and open entertainer/packages confirming USD and COP pricing display."
+      - "Open entertainer/events and navigate into an open gig at entertainer/apply/[eventId]."
+      - "Submit a test application (or verify apply form) and inspect link-in-bio."
+      - "Withdraw the test application during cleanup and confirm clean state."
+
+  - id: modes-esp-booking-flow
+    title: "ESP Mode Hub & Host External Service Provider Discovery"
+    apps:
+      - customer-expo
+      - reckn-host-app
+    roles: "arduin3 (ESP mode) + info@appxcale.com (Host Venue 110, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "EXPO_PUBLIC_MODES_ENABLED=True is required on Metro (:8081) for ESP mode."
+      - "Avoid arduin3 checkout at venue 9286; this track uses ESP mode and Host Venue 110 only."
+    steps:
+      - "In customer-expo as arduin3, switch into ESP mode and verify esp/services and esp/packages."
+      - "Navigate through esp/events, esp/inbox, esp/earnings, and esp/link-in-bio confirming zero errors or broken layouts."
+      - "Switch to reckn-host-app as info@appxcale.com (Venue 110) and open ExternalPartnersScreen."
+      - "Open FindServiceProviderScreen, locate the ESP provider, and inspect ServiceProviderProfileScreen."
+
+  - id: modes-brand-smoke
+    title: "Disposable Brand Mode Onboarding, Placements, Draft Campaign & Cleanup"
+    apps:
+      - customer-expo
+      - reckn-host-app
+    roles: "qa-e2e-demo-brand@yopmail.com (disposable Brand) + info@appxcale.com (Host, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    opt_in: true
+    caveats:
+      - "Opt-in track: uses disposable account qa-e2e-demo-brand@yopmail.com so production/shared QA roles are not mutated."
+      - "EXPO_PUBLIC_MODES_ENABLED=True is required on Metro (:8081) for Brand mode."
+      - "Soft-disable Brand mode and clean up any draft campaign before exiting."
+    steps:
+      - "Sign in to customer-expo with disposable qa-e2e-demo-brand@yopmail.com and enable free Brand mode."
+      - "Open the brand hub and browse brand/placements/venues."
+      - "Open brand/campaigns/new and create a draft campaign prefixed with `QA E2E`."
+      - "Inspect brand/events and brand/offers (and Host visibility if applicable)."
+      - "Clean up draft campaign and soft-disable Brand mode on the disposable account."
+
+  - id: modes-payouts-wallet-withdraw
+    title: "Payouts Settings (Stripe & Colombia Bank Account) & Withdraw Eligibility"
+    apps:
+      - customer-expo
+    roles: "arduin5 / arduin4 (see state/reckn/qa-accounts.local.md)"
+    currency: "USD & COP"
+    lang: "EN/ES"
+    caveats:
+      - "Do NOT trigger a live bank or Stripe payout transfer; stop after verifying eligibility and form validation."
+      - "EXPO_PUBLIC_MODES_ENABLED=True is required on Metro (:8081) if accessing mode payout links."
+    steps:
+      - "In customer-expo as arduin5 (or arduin4), open profile/settings and navigate to Payouts."
+      - "Open profile/stripe and verify Stripe Connect payout status renders cleanly."
+      - "Open profile/bank-account (Colombia/COP) and verify Colombian bank form fields and validation."
+      - "Open wallet/withdraw and verify balance/eligibility messaging in EN and ES without executing a live transfer."

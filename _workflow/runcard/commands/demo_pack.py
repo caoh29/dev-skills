@@ -9,14 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from runcard.adapters.shell import git
-from runcard.constants import CardError, DEFAULT_DEMO_DAYS, DEFAULT_DEMO_MAX_SHOTS, REPO_ROOT, SCREENSHOT_EXTS
+from runcard.constants import (
+    CardError, DEFAULT_DEMO_DAYS, DEFAULT_DEMO_MAX_SHOTS,
+    DEMO_VIDEOS_DIR_RE, REPO_ROOT, SCREENSHOT_EXTS, VIDEO_EXTS,
+)
 from runcard.core.demo_pack import (
-    DemoCard,
-    classify_demo_role,
-    extract_demo_steps_and_caveats,
-    extract_title,
-    parse_merge_line,
-    pick_key_screenshots,
+    DemoCard, classify_demo_role, extract_demo_steps_and_caveats,
+    extract_title, parse_merge_line, pick_key_screenshots,
 )
 from runcard.core.demo_render import render_demo_pack_html, render_demo_pack_md
 from runcard.core.documents import extract_e2e_scenario
@@ -54,7 +53,31 @@ def _find_latest_card_artifacts(
     return decision_path, notes_path, shots
 
 
-def _collect_merged_cards(
+def discover_demo_videos(out_dir: Path, since_date: str, today: str) -> list[tuple[str, Path, str]]:
+    """Find newest demo video per track across `demo-YYYY-MM-DD-videos` within [since_date, today]."""
+    if not out_dir.is_dir():
+        return []
+    dated_dirs: list[tuple[str, Path]] = []
+    for entry in out_dir.iterdir():
+        m = DEMO_VIDEOS_DIR_RE.fullmatch(entry.name) if entry.is_dir() else None
+        if m and since_date <= m.group(1) <= today:
+            dated_dirs.append((m.group(1), entry))
+
+    seen_tracks: set[str] = set()
+    found: list[tuple[str, Path, str]] = []
+    for _, videos_root in sorted(dated_dirs, key=lambda item: item[0], reverse=True):
+        for path in sorted(p for p in videos_root.rglob("*") if p.is_file() and p.suffix.lower() in VIDEO_EXTS):
+            track_id = path.parent.name if path.parent != videos_root else path.stem
+            if track_id in seen_tracks:
+                continue
+            seen_tracks.add(track_id)
+            vf = path.parent / "verdict.txt"
+            label = vf.read_text(encoding="utf-8", errors="replace").strip() if vf.is_file() else "recorded"
+            found.append((track_id, path, label or "recorded"))
+    return sorted(found, key=lambda item: item[0])
+
+
+def collect_merged_cards(
     cfg: dict[str, Any],
     project_cfg: dict[str, Any],
     since_date: str,
@@ -143,28 +166,27 @@ def cmd_demo_pack(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     since_date = args.since or (date.today() - timedelta(days=DEFAULT_DEMO_DAYS)).isoformat()
     max_shots = args.max_shots if args.max_shots is not None else DEFAULT_DEMO_MAX_SHOTS
 
-    cards = _collect_merged_cards(
+    cards = collect_merged_cards(
         cfg, project_cfg, since_date, all_authors=args.all_authors, max_shots=max_shots
     )
     qa_accounts_path = REPO_ROOT / "state" / project_key / "qa-accounts.local.md"
     out_dir = Path(args.out) if args.out else (REPO_ROOT / "state" / project_key)
     out_dir.mkdir(parents=True, exist_ok=True)
+    demo_videos = discover_demo_videos(out_dir, since_date, today)
 
     md_path = out_dir / f"demo-{today}.md"
     html_path = out_dir / f"demo-{today}.html"
-    md_path.write_text(
-        render_demo_pack_md(project_name, since_date, today, cards, qa_accounts_path=qa_accounts_path),
-        encoding="utf-8",
-    )
-    html_path.write_text(
-        render_demo_pack_html(project_name, since_date, today, cards),
-        encoding="utf-8",
-    )
+    md_text = render_demo_pack_md(project_name, since_date, today, cards, qa_accounts_path=qa_accounts_path, demo_videos=demo_videos)
+    html_text = render_demo_pack_html(project_name, since_date, today, cards, demo_videos=demo_videos)
+    md_path.write_text(md_text, encoding="utf-8")
+    html_path.write_text(html_text, encoding="utf-8")
 
     no_e2e = [c.card_id for c in cards if c.total_screenshots == 0]
     print(f"[demo-pack] {project_name} ({since_date} -> {today}): {len(cards)} card(s)")
     print(f"[demo-pack] markdown -> {md_path}")
     print(f"[demo-pack] html     -> {html_path}")
+    if demo_videos:
+        print(f"[demo-pack] videos   -> {len(demo_videos)} recorded video(s)")
     if no_e2e:
         print(f"[demo-pack] WARNING: 0 E2E screenshots (dry-run manually): {', '.join(no_e2e)}")
 

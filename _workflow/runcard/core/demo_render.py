@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 from pathlib import Path
+from typing import Any
 
 from runcard.core.demo_pack import DemoCard, group_cards_by_role
 
@@ -17,6 +18,7 @@ def render_demo_pack_md(
     generated_date: str,
     cards: list[DemoCard],
     qa_accounts_path: Path | None = None,
+    demo_videos: list[tuple[str, Path, str]] | None = None,
 ) -> str:
     """Render a compact 1-page-ish Markdown demo script grouped by user role."""
     no_e2e = [c.card_id for c in cards if c.total_screenshots == 0]
@@ -49,6 +51,13 @@ def render_demo_pack_md(
                 lines.append(f"  - Key shots: {shot_links}")
         lines.append("")
 
+    if demo_videos:
+        lines.extend(["## Demo E2E Videos", ""])
+        for track_id, mp4_path, label in demo_videos:
+            badge = f" ({label})" if label else ""
+            lines.append(f"- **{track_id}**{badge}: [{mp4_path.name}]({_file_uri(mp4_path)})")
+        lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -57,6 +66,7 @@ def render_demo_pack_html(
     since_date: str,
     generated_date: str,
     cards: list[DemoCard],
+    demo_videos: list[tuple[str, Path, str]] | None = None,
 ) -> str:
     """Render a self-contained HTML demo deck with dry-run checkboxes and screenshot gallery."""
     esc = html.escape
@@ -105,6 +115,22 @@ def render_demo_pack_html(
             )
         sections.append(f'<section><h2>{esc(role)} ({len(items)})</h2>{"".join(card_html)}</section>')
 
+    videos_section = ""
+    if demo_videos:
+        v_cards: list[str] = []
+        for track_id, mp4_path, label in demo_videos:
+            cls = "ok" if (label or "").upper() == "PASS" else "warn"
+            badge_html = f'<span class="badge {cls}">{esc(label or "recorded")}</span>'
+            uri = esc(_file_uri(mp4_path))
+            v_cards.append(
+                f'<article class="vcard">'
+                f'<div class="vhead"><strong>{esc(track_id)}</strong> {badge_html}</div>'
+                f'<video controls preload="metadata" src="{uri}"></video>'
+                f'<a class="vlink" href="{uri}" target="_blank">{esc(mp4_path.name)}</a>'
+                f"</article>"
+            )
+        videos_section = f'<section><h2>Demo E2E Videos ({len(demo_videos)})</h2><div class="videos">{"".join(v_cards)}</div></section>'
+
     warn_banner = (
         f'<div class="banner">Manual dry-run priority (0 E2E screenshots): {", ".join(esc(c) for c in no_e2e)}</div>'
         if no_e2e
@@ -130,12 +156,36 @@ def render_demo_pack_html(
         ".gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:10px 0 0 24px}"
         ".gallery a{display:flex;flex-direction:column;gap:4px;text-decoration:none;color:#9ca3af;font-size:.75rem}"
         ".gallery img{width:100%;height:260px;object-fit:cover;object-position:top;border-radius:6px;border:1px solid #2a303c;background:#090b10}"
+        ".videos{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}"
+        ".vcard{background:#161b22;border:1px solid #2a303c;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}"
+        ".vhead{display:flex;align-items:center;gap:8px;font-size:.95rem}"
+        ".vcard video{width:100%;max-height:460px;border-radius:6px;border:1px solid #2a303c;background:#000}"
+        ".vlink{color:#9ca3af;font-size:.78rem;text-decoration:none}"
         "</style></head><body>"
         f"<h1>{esc(project_name)} Weekly Demo Pack</h1>"
         f'<div class="sub">Window: {esc(since_date)} &rarr; {esc(generated_date)} · {len(cards)} card(s) shipped</div>'
-        f"{warn_banner}{''.join(sections)}"
+        f"{warn_banner}{videos_section}{''.join(sections)}"
         f"<script>const K={storage_key!r};const s=JSON.parse(localStorage.getItem(K)||'{{}}');"
         "document.querySelectorAll('input[data-card]').forEach(cb=>{const id=cb.dataset.card;cb.checked=!!s[id];"
         "cb.addEventListener('change',()=>{s[id]=cb.checked;localStorage.setItem(K,JSON.stringify(s));});});"
         "</script></body></html>"
     )
+
+
+def render_demo_e2e_summary(
+    project_name: str, today: str, device: str, runtime_name: str, rows: list[dict[str, Any]]
+) -> str:
+    """Render concise Markdown summary report for `state/<project>/demo-<today>-e2e.md`."""
+    passed = sum(1 for r in rows if r["verdict"] == "PASS")
+    lines = [
+        f"# {project_name} Demo E2E Summary ({today})", "",
+        f"- **Simulator:** `{device}` · **Runtime:** `{runtime_name}` · **Passed:** {passed}/{len(rows)}", "",
+        "| Suite | Track | Verdict | Failed Step | Videos | Shots | Evidence |",
+        "|---|---|---|---|---:|---:|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| `{r['suite']}` | `{r['id']}` | **{r['verdict']}** | {r['failed_step'] or 'none'} "
+            f"| {r['videos']} | {r['shots']} | `{r['evidence_dir']}` |"
+        )
+    return "\n".join(lines).rstrip() + "\n"

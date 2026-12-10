@@ -1,0 +1,53 @@
+suite: events
+description: Celebrations, organizer 7-step event creation, RSVP, ticket purchase, transfer, and QR check-in.
+tracks:
+  - id: events-rsvp-celebrate-organize
+    title: "Celebrate / Organize Venue Request, Host Review & Free Event RSVP"
+    apps:
+      - customer-expo
+      - reckn-host-app
+    roles: "arduin4 (Customer/Organizer) + info@appxcale.com (Host Venue 110, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "Prefix any newly created celebration/request title with `QA E2E` so it is easy to identify and clean up."
+    steps:
+      - "In customer-expo as arduin4, open restaurant/110/celebrate or restaurant/110/organize and submit a QA E2E request."
+      - "Verify the created request appears on celebrations/[id] with accurate venue and status details."
+      - "Switch to reckn-host-app as info@appxcale.com (Venue 110) and inspect CelebrationRequestScreen and EventOffersScreen."
+      - "In customer-expo, RSVP to a free event and verify attendee state on events/[id]/attendees."
+
+  - id: events-standalone-organizer
+    title: "Standalone Organizer 7-Step Event Creation, Next Steps, Tickets & Guests"
+    apps:
+      - customer-expo
+    roles: "arduin4 (Organizer mode, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "Always prefix the created event title with `QA E2E` and delete/cancel the test event during cleanup."
+      - "EXPO_PUBLIC_MODES_ENABLED=True must be active on Metro when switching into Organizer mode."
+    steps:
+      - "In customer-expo as arduin4, switch to Organizer mode and open organizer-events/new."
+      - "Complete all 7 steps of the event creation wizard using a `QA E2E` event title prefix."
+      - "Verify the post-creation next-steps screen loads with valid CTAs."
+      - "Open events/[id]/manage-tickets and events/[id]/guests to verify ticket tiers and guest management UI."
+      - "Clean up (cancel or delete) the disposable `QA E2E` event and report any leftovers."
+
+  - id: events-tickets-transfer-checkin
+    title: "Ticket Checkout, FlipTicketCard QR, TransferModal & Backend QR Check-In"
+    apps:
+      - customer-expo
+      - reckn-host-app
+    roles: "arduin5 (Buyer) + arduin3 (Recipient) + info@appxcale.com (Host, see state/reckn/qa-accounts.local.md)"
+    currency: USD
+    lang: EN
+    caveats:
+      - "iOS Simulator has no camera, so validate the ticket QR via backend `ticket/validate_qr` endpoint instead of scanning."
+      - "NEVER call POST /api/v1/signin for an active simulator user (it rotates/invalidates tokens); read authtoken.Token in Django shell instead."
+    steps:
+      - "In customer-expo as arduin5, purchase a test event ticket through tickets/checkout."
+      - "Open tickets/[id] and verify FlipTicketCard flips to reveal the ticket QR code."
+      - "Open TransferModal and transfer the ticket to arduin3."
+      - "Validate the transferred ticket QR via backend `ticket/validate_qr` using a Django-shell-read authtoken.Token (no signin call)."
+      - "Confirm the checked-in UI state in customer-expo and/or reckn-host-app attendees view."
