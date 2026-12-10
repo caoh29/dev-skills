@@ -26,7 +26,7 @@ PLAN_RUNTIME_CHOICES = ("claude-max", "claude-pro", "agy", "opencode")
 E2E_RUNTIME_CHOICES = ("agy", "claude-max", "claude-pro", "opencode")
 EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
 
-DEFAULT_SIMULATOR = "iPhone 16 Pro"
+DEFAULT_SIMULATOR = "iPhone 17 Pro"
 DEFAULT_ODOO_STAGE = "In Review"
 DEFAULT_DJANGO_PORT = 8000
 METRO_PORT = 8081

@@ -151,7 +151,7 @@ run-card dev buyer --only backend
 Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device`. Before launching the agent, `e2e` cleanly resets the Mac mirror to `origin/<branch>` (never fails on dirty remote checkouts), auto-detects your Windows LAN IP and updates any `http://192.168.x.x:` / `http://10.x.x.x:` URL in the Mac repo's `.env`, and isolates Metro onto a fixed per-app port (`customer-expo: 8081`, `reckn-host-app: 8082`, `888buyer-frontend: 8083`) so apps never collide or kill each other's bundler during self-heal. It writes the full prompt to `<batch>/reports/<id>-e2e-prompt.md`, mounts local worktrees + backend repo via `--add-dir`, allows disposable `qa-e2e-<id>-*` dev/staging fixtures, enforces per-step screenshots in `<batch>/reports/<id>-e2e/`, updates `<batch>/reports/<id>-notes.md`, and saves reusable QA mappings in `state/<project>/qa-accounts.local.md`:
 
 ```powershell
-run-card e2e 3746                           # boot iPhone 16 Pro Sim, build branch, drive with agent-device
+run-card e2e 3746                           # boot iPhone 17 Pro Sim, build branch, drive with agent-device
 run-card e2e 3746 --max-heal 2              # convergent self-healing loop (PASS / FAIL_PRODUCT -> fix -> retry / FAIL_ENV -> restart Metro / BLOCKED -> escalate)
 run-card e2e 3746 --skip-build              # app already running on Simulator; run agent-device QA only
 run-card e2e 3746 --device "iPhone 15 Pro"  # pick another Simulator

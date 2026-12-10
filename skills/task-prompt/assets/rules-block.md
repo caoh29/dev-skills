@@ -53,7 +53,7 @@ Placeholders:
 4. **End-to-end when there is UI.**
    - **Web:** drive the change with Playwright (the `playwright-cli` skill or `npx playwright`)
      against the local app.
-   - **Mobile:** runs on the **Mac iOS Simulator (`iPhone 16 Pro`) over SSH via `run-card e2e <id>`
+   - **Mobile:** runs on the **Mac iOS Simulator (`iPhone 17 Pro`) over SSH via `run-card e2e <id>`
      using `agent-device`** — never write "Android emulator" (this Windows machine has no Android
      SDK/emulator). Use staging QA accounts from `state/<project>/qa-accounts.local.md` (never
      print or hardcode passwords). The Simulator cannot receive real FCM pushes: test push routing
