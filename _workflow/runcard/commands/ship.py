@@ -9,7 +9,7 @@ from typing import Any
 from runcard.adapters.github import mark_pr_ready, merge_pr, view_pr
 from runcard.adapters.odoo_engram import save_engram_decision, ship_update_odoo
 from runcard.adapters.worktree import sync_local_integration
-from runcard.commands.check_pr import cmd_clean
+from runcard.commands.clean import cmd_clean
 from runcard.core.documents import extract_ship_note, format_odoo_note_html
 from runcard.core.resolver import resolve_card_branch_and_repos
 from runcard.core.verdict import classify_pr_checks
@@ -70,6 +70,21 @@ def cmd_ship(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         print(
             f"error: no PRs found for branch {branch}. "
             f"Push and open PRs first (e.g. `run-card pr {args.card_id}`), or pass --allow-no-pr.",
+            file=sys.stderr,
+        )
+        return 1
+
+    missing_repos = [rec["repo_cfg"]["name"] for rec in pr_records if not rec["pr"]]
+    if (
+        len(target_repos) > 1
+        and pr_urls
+        and missing_repos
+        and not getattr(args, "allow_partial", False)
+        and not args.allow_no_pr
+    ):
+        print(
+            f"[ship] blocked: missing PR(s) for {', '.join(missing_repos)} on multi-repo card {args.card_id}. "
+            f"Run `run-card pr {args.card_id}` first, or pass --allow-partial.",
             file=sys.stderr,
         )
         return 1

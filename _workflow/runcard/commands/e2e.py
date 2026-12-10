@@ -7,10 +7,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from runcard.adapters.mac_ssh import build_e2e_prep_cmd, build_metro_cmd, ssh_run
+from runcard.adapters.mac_ssh import (
+    build_e2e_prep_cmd,
+    build_metro_cmd,
+    detect_local_lan_ip,
+    metro_port_for_repo,
+    ssh_run,
+)
 from runcard.adapters.runtime import build_e2e_command
 from runcard.adapters.shell import run, stream
-from runcard.constants import CardError, METRO_PORT, REPO_ROOT, SCREENSHOT_EXTS
+from runcard.constants import CardError, REPO_ROOT, SCREENSHOT_EXTS
 from runcard.core.config import get_mac_builder_target, get_runtime_cfg
 from runcard.core.documents import extract_e2e_scenario
 from runcard.core.formatting import format_e2e_report
@@ -46,8 +52,12 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     prompt_file = batch_dir / "reports" / f"{args.card_id}-e2e-prompt.md"
     qa_accounts_path = REPO_ROOT / "state" / project_key / "qa-accounts.local.md"
 
-    prep_cmd = build_e2e_prep_cmd(args.card_id, remote_dir, branch, args.device)
-    metro_cmd = build_metro_cmd(args.card_id, remote_dir)
+    metro_port = metro_port_for_repo(repo_name)
+    local_ip = detect_local_lan_ip(ssh_target)
+    prep_cmd = build_e2e_prep_cmd(
+        args.card_id, remote_dir, branch, args.device, local_ip=local_ip, metro_port=metro_port
+    )
+    metro_cmd = build_metro_cmd(args.card_id, remote_dir, port=metro_port)
     e2e_prompt = build_e2e_prompt(
         args.card_id,
         branch,
@@ -59,6 +69,7 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         qa_accounts_path=qa_accounts_path,
         notes_path=notes_path,
         repo_dirs=repo_dirs,
+        metro_port=metro_port,
     )
     agent_argv, env_overrides = build_e2e_command(
         runtime_name,
@@ -86,7 +97,7 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             print(f"[e2e] simulator build failed (exit {prep_proc.returncode})", file=sys.stderr)
             return prep_proc.returncode
 
-    print(f"[e2e] ensuring Metro bundler is running on {ssh_target}:{METRO_PORT}...")
+    print(f"[e2e] ensuring Metro bundler is running on {ssh_target}:{metro_port}...")
     ssh_run(ssh_target, metro_cmd, capture=True)
     print(f"[e2e] launching QA agent ({runtime_name}, mode={'interactive' if args.interactive else 'headless'})...")
 

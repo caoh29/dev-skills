@@ -15,11 +15,11 @@ FACADE_MODULES = frozenset({"run_card", "discord_bridge", "collect_brief"})
 
 CORE_FORBIDDEN_ROOTS = frozenset({"subprocess", "urllib", "discord"}) | FACADE_MODULES
 CORE_FORBIDDEN_SEGMENTS = frozenset({"adapters", "commands"})
-CORE_FORBIDDEN_TARGETS = frozenset({"bridge.app", "bridge.handlers", "brief.runner", "runcard.cli"})
+CORE_FORBIDDEN_TARGETS = frozenset({"bridge.app", "bridge.handlers", "brief.runner", "runcard.cli", "runcard.cli_args"})
 
 ADAPTER_FORBIDDEN_ROOTS = FACADE_MODULES
 ADAPTER_FORBIDDEN_SEGMENTS = frozenset({"commands"})
-ADAPTER_FORBIDDEN_TARGETS = frozenset({"bridge.app", "bridge.handlers", "brief.runner", "runcard.cli"})
+ADAPTER_FORBIDDEN_TARGETS = frozenset({"bridge.app", "bridge.handlers", "brief.runner", "runcard.cli", "runcard.cli_args"})
 
 
 def _iter_package_files(package: str, subdir: str | None = None) -> list[Path]:

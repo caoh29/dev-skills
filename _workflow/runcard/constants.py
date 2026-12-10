@@ -27,7 +27,14 @@ EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
 
 DEFAULT_SIMULATOR = "iPhone 16 Pro"
 DEFAULT_ODOO_STAGE = "In Review"
+DEFAULT_DJANGO_PORT = 8000
 METRO_PORT = 8081
+MAC_METRO_PORTS: dict[str, int] = {
+    "customer-expo": 8081,
+    "reckn-host-app": 8082,
+    "888buyer-frontend": 8083,
+}
+FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
 SCREENSHOT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 DEFAULT_DEMO_DAYS = 7
 DEFAULT_DEMO_MAX_SHOTS = 4
@@ -53,6 +60,11 @@ HYDRATE_VENV_DIRS: tuple[str, ...] = (
     "venv",
     "backend-django/venv",
 )
+WORKTREE_JUNCTION_SUBPATHS: tuple[str, ...] = (
+    *HYDRATE_VENV_DIRS,
+    "node_modules",
+    "frontend-web/node_modules",
+)
 
 MAC_ENV_PREFIX = 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"'
 # Force SSH for GitHub over non-interactive SSH so macOS Keychain (-25308) is bypassed.
@@ -69,6 +81,8 @@ VERDICT_RE = re.compile(r"(?im)^E2E\s+VERDICT\s*:\s*([A-Z_]+)(.*)$")
 FAILED_STEP_RE = re.compile(r"(?im)^FAILED\s+STEP\s*:\s*(.+)$")
 ODOO_NOTE_RE = re.compile(r"(?im)^#{2,4}\s*Odoo(?:\s+note)?\s*\n+(.+?)(?=\n#{1,4}\s|\n```|\Z)", re.DOTALL)
 E2E_SCENARIO_RE = re.compile(r"(?im)^##\s*E2E\s+scenario\s*\n+(.+?)(?=\n##\s|\Z)", re.DOTALL)
+VENV_ACTIVATE_RE = re.compile(r"\.\s+\.\\([^\s;]+activate\.ps1)", re.IGNORECASE)
+RUNSERVER_PORT_RE = re.compile(r"\brunserver(?:\s+(?:[\d.\[\]:A-Za-z-]+:)?(\d+))?")
 
 FAILING_CHECK_CONCLUSIONS = frozenset({
     "FAILURE",

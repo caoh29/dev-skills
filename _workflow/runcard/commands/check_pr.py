@@ -1,4 +1,4 @@
-"""`run-card check`, `run-card pr`, and `run-card clean` commands."""
+"""`run-card check` and `run-card pr` commands."""
 from __future__ import annotations
 
 import argparse
@@ -10,13 +10,12 @@ from typing import Any
 from runcard.adapters.git_gate import check_worktree_gate
 from runcard.adapters.github import create_pr, view_pr_raw
 from runcard.adapters.shell import git
-from runcard.adapters.worktree import remove_worktree
+from runcard.commands.clean import cmd_clean
 from runcard.core.config import worktree_path
 from runcard.core.formatting import format_gate_results, format_pr_title
 from runcard.core.quality_gate import RepoGateResult
 from runcard.core.resolver import (
     derive_slug_from_prompt,
-    find_branch_for_card,
     resolve_card_branch_and_repos,
 )
 
@@ -100,29 +99,4 @@ def cmd_pr(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return 0
 
 
-def cmd_clean(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    branch, _ = find_branch_for_card(cfg, args.card_id)
-    branch_dir = Path(cfg["worktrees_root"]) / branch
-    if not branch_dir.exists():
-        print(f"[clean] nothing to remove at {branch_dir}")
-        return 0
-
-    all_repos = {
-        r["name"]: Path(r["path"])
-        for proj in cfg["projects"].values()
-        for r in proj["repos"]
-    }
-
-    for wt in sorted(branch_dir.iterdir()):
-        if not wt.is_dir():
-            continue
-        main_repo = all_repos.get(wt.name)
-        if not main_repo:
-            print(f"[clean] skipping unknown repo folder {wt}")
-            continue
-        remove_worktree(main_repo, wt, force=args.force, dry_run=args.dry_run)
-
-    if not args.dry_run and branch_dir.exists() and not any(branch_dir.iterdir()):
-        branch_dir.rmdir()
-        print(f"[clean] removed empty folder {branch_dir}")
-    return 0
+__all__ = ["cmd_check", "cmd_clean", "cmd_pr", "print_gate_results"]

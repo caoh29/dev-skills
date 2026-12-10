@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from runcard.adapters.git_gate import check_worktree_gate
-from runcard.adapters.mac_ssh import kill_remote_metro, pull_remote_branch, simulator_lock
+from runcard.adapters.mac_ssh import (
+    kill_remote_metro,
+    metro_port_for_repo,
+    pull_remote_branch,
+    simulator_lock,
+)
 from runcard.adapters.notify import send_notification
 from runcard.adapters.shell import git
 from runcard.commands.e2e import cmd_e2e_once, run_e2e_single_with_verdict
@@ -138,7 +143,8 @@ def cmd_e2e(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 return rc_code if rc_code != 0 else 1
 
             if action == "heal_env":
-                kill_remote_metro(ssh_target)
+                sel_repo = resolve_ios_repos(mac_repos, [r["name"] for r in target_repos], args.repo)[0]
+                kill_remote_metro(ssh_target, port=metro_port_for_repo(sel_repo))
                 continue
 
             if action == "heal_product":

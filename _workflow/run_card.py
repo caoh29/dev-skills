@@ -10,7 +10,8 @@ from runcard.adapters.runtime import build_fix_command, build_runtime_command
 from runcard.adapters.worktree import ensure_worktree, hydrate_worktree
 from runcard.cli import build_parser, main
 from runcard.commands.build import cmd_build
-from runcard.commands.check_pr import cmd_check, cmd_clean, cmd_pr
+from runcard.commands.check_pr import cmd_check, cmd_pr
+from runcard.commands.clean import cmd_clean
 from runcard.commands.dev import build_dev_launch_plan, cmd_dev
 from runcard.commands.e2e import cmd_e2e_once as _cmd_e2e_once
 from runcard.commands.e2e_heal import cmd_e2e

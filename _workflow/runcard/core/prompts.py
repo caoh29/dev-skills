@@ -64,6 +64,7 @@ def build_e2e_prompt(
     qa_accounts_path: Path | None = None,
     notes_path: Path | None = None,
     repo_dirs: list[tuple[str, Path]] | None = None,
+    metro_port: int | None = None,
 ) -> str:
     remote_tmp = f"/tmp/e2e-{card_id}"
     repos_block = ""
@@ -96,9 +97,10 @@ def build_e2e_prompt(
         f"Never touch real users or non-QA venues. Clean up disposable fixtures before closing (or list any leftovers in `{notes_path or 'your report'}`). "
         f"Reserve `BLOCKED` strictly for unresolved business-rule ambiguities or missing external credentials/secrets.\n"
     )
+    metro_note = f", Metro port {metro_port}" if metro_port is not None else ""
     return (
         f"You are running automated mobile E2E QA for card {card_id} ({branch}, repo {repo_name}) "
-        f"on the Mac iOS Simulator '{simulator}' over SSH ({ssh_target}).\n\n"
+        f"on the Mac iOS Simulator '{simulator}' over SSH ({ssh_target}{metro_note}).\n\n"
         f"{repos_block}"
         f"## E2E Scenario (from decisions/{card_id}.md)\n{scenario}\n\n"
         f"## Instructions\n"

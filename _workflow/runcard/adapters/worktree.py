@@ -7,6 +7,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from runcard.adapters.junctions import (
+    extended_win_path,
+    has_external_reparse_points,
+    is_reparse_or_junction,
+    unlink_worktree_junctions,
+)
 from runcard.adapters.shell import git, run
 from runcard.constants import HYDRATE_ENV_FILES, HYDRATE_VENV_DIRS
 
@@ -109,34 +115,51 @@ def sync_local_integration(repo_cfg: dict[str, Any], branch: str) -> str:
     return f"fetched only (checked out on '{cur}')"
 
 
-def remove_worktree(main_repo: Path, wt: Path, *, force: bool = False, dry_run: bool = False) -> None:
-    """Remove a single worktree safely (unlinking hydrated venv junctions first) and prune."""
-    rm_args = ["worktree", "remove"]
-    if force:
-        rm_args.append("--force")
-    rm_args.append(str(wt))
+def remove_worktree(main_repo: Path, wt: Path, *, force: bool = False, dry_run: bool = False) -> bool:
+    """Remove a worktree safely (guarding dirty trees, unlinking junctions, handling long Windows paths) and prune."""
+    rm_args = ["worktree", "remove", *(["--force"] if force else []), str(wt)]
     if dry_run:
         print(f"[dry-run] git -C {main_repo} {' '.join(rm_args)}")
         print(f"[dry-run] git -C {main_repo} worktree prune")
-        return
+        return True
 
-    # Remove hydrated venv junctions safely (rmdir removes the link only, never the target venv).
-    for rel_venv in HYDRATE_VENV_DIRS:
-        link = wt / rel_venv
-        if link.exists():
-            if os.name == "nt":
-                run(["cmd", "/c", "rmdir", str(link)], check=False)
-            elif link.is_symlink():
-                link.unlink()
+    has_git = (wt / ".git").exists()
+    if has_git and not force:
+        dirty = git(wt, "status", "--porcelain", check=False).stdout.strip()
+        if dirty:
+            print(f"[clean] skipped dirty worktree {wt} (pass --force to remove)", file=sys.stderr)
+            return False
 
-    rm_proc = git(main_repo, *rm_args, check=False)
+    unlink_worktree_junctions(wt)
+    rm_proc = git(main_repo, *rm_args, check=False) if has_git else None
+
+    can_fallback = (not has_git) or force or (rm_proc is not None and rm_proc.returncode == 0)
+    if wt.exists() and can_fallback:
+        unlink_worktree_junctions(wt)
+        if has_external_reparse_points(wt):
+            print(
+                f"[clean] warning: refusing recursive delete on {wt} (external reparse points remain).",
+                file=sys.stderr,
+            )
+        elif os.name == "nt":
+            run(["cmd", "/c", "rd", "/s", "/q", extended_win_path(wt)], check=False)
+        else:
+            shutil.rmtree(wt, ignore_errors=True)
+
     git(main_repo, "worktree", "prune", check=False)
-    if rm_proc.returncode == 0:
+
+    if not wt.exists():
         print(f"[clean] removed {wt}")
-    else:
-        err = (rm_proc.stderr or rm_proc.stdout).strip()
-        print(
-            f"[clean] warning: could not fully remove {wt} (git exit {rm_proc.returncode}: {err or 'likely locked node_modules or open terminal'}). "
-            f"Git metadata pruned; delete folder manually once terminals close.",
-            file=sys.stderr,
-        )
+        parent = wt.parent
+        if parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
+            print(f"[clean] removed empty folder {parent}")
+        return True
+
+    err = ((rm_proc.stderr or rm_proc.stdout).strip() if rm_proc else "directory still exists")
+    print(
+        f"[clean] warning: could not fully remove {wt} ({err or 'locked files or open terminal'}). "
+        f"Git metadata pruned; delete folder manually once terminals close.",
+        file=sys.stderr,
+    )
+    return False

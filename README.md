@@ -45,15 +45,15 @@ After running `./install.ps1` once, `run-card` is installed globally at `~/.loca
 | `run-card build <id>` | Run builder (live-streamed headless or `--interactive`), enforce RED-test Quality Gate, write report, open Draft PR(s) |
 | `run-card check <id>` | Re-run the Quality Gate read-only (clean tree, commits after RED, RED test files untouched) |
 | `run-card pr <id>` | Push existing local branch(es) and open Draft PR(s) without re-running the builder |
-| `run-card dev <project>` | Start Docker + labeled Windows Terminal tabs for local backend/web (`--only`, `--migrate`, `--card`) |
-| `run-card e2e <id>` | Automated Round-1 mobile QA: boots Mac iOS Simulator, builds branch, drives `## E2E scenario` via `agent-device`, saves screenshots |
+| `run-card dev <project>` | Start Docker + labeled Windows Terminal tabs with Django venv + `:8000` port pre-flight (`--only`, `--migrate`, `--card`, `--port`, `--kill-port`) |
+| `run-card e2e <id>` | Automated Round-1 mobile QA: clean-resets Mac mirror, syncs Windows LAN IP to `.env`, boots Simulator, runs per-app Metro (`8081`/`8082`/`8083`), drives `agent-device` |
 | `run-card ios <id>` | Sync branch on Mac Mini over SSH, run minimal `reload`/`install`/`native` step, launch `pnpm ios` in dedicated WT tab(s) |
 | `run-card fix <id> [msg]` | Iterate on QA feedback in the same worktree (headless + auto-push, or interactive if no message) |
-| `run-card ship <id>` | Verify PR CI checks, single `[y/N]` gate → ready & `--merge` PRs → pull `dev` → Odoo chatter + `In Review` → Engram → `clean` |
+| `run-card ship <id>` | Verify PR CI checks + multi-repo PR completeness (`--allow-partial`), single `[y/N]` gate → merge PRs → pull `dev` → Odoo `In Review` → Engram → `clean` |
 | `run-card status` | Live Markdown table of all active `.worktrees/`, commits ahead, PR state, and CI checks (`--no-pr` for instant local) |
 | `run-card demo-pack` | Weekly Friday demo script (`MD` + interactive `HTML` gallery with key E2E screenshots grouped by role, `--open`) |
 | `run-card release-check` | Read-only Reck'N preflight (`--target staging\|prod`): commits, cards, Django migrations, new env var names, mobile impact, open PRs |
-| `run-card clean <id>` | Remove card worktree(s) cleanly (unlinks venv junctions safely, tolerates locked Windows `node_modules`) and prunes Git |
+| `run-card clean [<id> \| --merged]` | Remove card worktree(s) or sweep merged/orphaned worktrees safely (unlinks NTFS junctions first, handles long Windows paths via `\\?\`) and prune Git |
 
 ---
 
@@ -125,7 +125,7 @@ run-card status                                                        # live ta
 **Quota rotation:** if a subscription hits its limit mid-build, re-run `build` with another `--runtime`. It detects existing WIP/commits and injects a resume note so the new harness continues from `decisions/<id>.md` + `git status`.
 
 ### Step C — Local Backend, Automated Simulator E2E & Physical iPhone QA
-Start only the local services you need in Windows Terminal (`wt`):
+Start only the local services you need in Windows Terminal (`wt`). Before opening tabs (skipped on `--dry-run`), `dev` runs two fast pre-flight checks: verifies the Django venv can `import django` (fails fast with the exact `pip install --no-deps -r requirements.txt` repair command if empty/broken) and checks TCP port occupancy on `:8000` (or `--port P`) so a stale `runserver` never silently shadows the active card branch:
 
 ```powershell
 # Reck'N (default = backend only: docker compose + api + worker + beat; no dashboard)
@@ -135,6 +135,8 @@ run-card dev reckn --only api             # only Django runserver
 run-card dev reckn --only api,dashboard   # API + dashboard
 run-card dev reckn --only all             # api + worker + beat + dashboard
 run-card dev reckn --card 3746            # run from card worktree when present
+run-card dev reckn --card 3746 --kill-port  # terminate any stale process on :8000 before starting
+run-card dev reckn --card 3746 --port 8001  # run a second backend on an alternate port
 
 # Mi Nómina (default = backend + frontend)
 run-card dev nomina
@@ -145,7 +147,7 @@ run-card dev buyer
 run-card dev buyer --only backend
 ```
 
-Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device` (writes the full prompt to `<batch>/reports/<id>-e2e-prompt.md` so large scenarios never hit Windows command-line limits, mounts the card's local worktrees + backend repo via `--add-dir`, allows disposable `qa-e2e-<id>-*` dev/staging fixtures when a scenario needs missing states, enforces per-step screenshots embedded in `<batch>/reports/<id>-e2e.md` from `<batch>/reports/<id>-e2e/`, reads/appends compact handoff bullets in `<batch>/reports/<id>-notes.md` shared with `fix`, and updates reusable QA mappings in `state/<project>/qa-accounts.local.md`):
+Run automated Round-1 mobile QA on the **Mac iOS Simulator** via `agent-device`. Before launching the agent, `e2e` cleanly resets the Mac mirror to `origin/<branch>` (never fails on dirty remote checkouts), auto-detects your Windows LAN IP and updates any `http://192.168.x.x:` / `http://10.x.x.x:` URL in the Mac repo's `.env`, and isolates Metro onto a fixed per-app port (`customer-expo: 8081`, `reckn-host-app: 8082`, `888buyer-frontend: 8083`) so apps never collide or kill each other's bundler during self-heal. It writes the full prompt to `<batch>/reports/<id>-e2e-prompt.md`, mounts local worktrees + backend repo via `--add-dir`, allows disposable `qa-e2e-<id>-*` dev/staging fixtures, enforces per-step screenshots in `<batch>/reports/<id>-e2e/`, updates `<batch>/reports/<id>-notes.md`, and saves reusable QA mappings in `state/<project>/qa-accounts.local.md`:
 
 ```powershell
 run-card e2e 3746                           # boot iPhone 16 Pro Sim, build branch, drive with agent-device
@@ -182,21 +184,28 @@ run-card fix 3746 --runtime claude-max --herdr
 Then re-run `run-card e2e 3746` or `run-card ios 3746` to verify.
 
 ### Step E — Ship & Clean Up (`ship` / `clean`)
-Closes the entire card behind **one single `[y/N]` confirmation** (blocks if 0 PRs exist or if any PR check is `FAIL`/`PENDING`):
+Closes the entire card behind **one single `[y/N]` confirmation**. Blocks if 0 PRs exist, if any PR check is `FAIL`/`PENDING`, or if a **multi-repo card** is missing a PR on one or more expected target repos (pass `--allow-partial` only when intentionally shipping a subset):
 
 ```powershell
 run-card ship 3746 --dry-run             # preview PR checks, Odoo note, stage, Engram, clean
 run-card ship 3746                       # full close-out with y/N gate
+run-card ship 3746 --allow-partial       # override multi-repo missing-PR guard when intentional
 run-card ship 3746 --note "Custom note"  # override auto-extracted Odoo chatter note
 run-card ship 3746 --keep-worktrees      # keep worktrees if you still want them
+
+# Safe junction-aware worktree cleanup (unlinks NTFS junctions first + handles Windows \\?\ long paths)
+run-card clean 3746                      # remove a single card's worktrees
+run-card clean --merged --dry-run        # preview merged worktrees + orphaned dirs (skips dirty trees)
+run-card clean --merged                  # sweep merged worktrees + orphaned dirs safely
+run-card clean --merged --force          # also remove dirty merged worktrees
 ```
 
 What `ship` does after you confirm `y`:
-1. Verifies GitHub `pr-checks` across every repo of the card (blocks if `FAIL` or `PENDING`, unless `--skip-checks`).
+1. Verifies GitHub `pr-checks` and multi-repo PR completeness across every target repo of the card (blocks on `FAIL`/`PENDING` unless `--skip-checks`, and blocks on missing repo PRs in multi-repo cards unless `--allow-partial`).
 2. Marks Draft PRs ready (`gh pr ready`), merges with `--merge`, and pulls `dev`/`main`/`stable` in each local checkout.
 3. Posts the chatter note (`mt_note`, never touches `description`) and moves the Odoo card to `In Review` via `llm-wiki/tools/odoo-api/odoo.py`, with read-back.
 4. Saves a shipped decision in Engram.
-5. Removes the card's worktrees and runs `git worktree prune` (or run `run-card clean 3746` anytime).
+5. Removes the card's worktrees safely (unlinks `node_modules` / `env` / `venv` NTFS junctions before removal so main checkout packages are never touched, falls back to `cmd /c rd /s /q "\\?\<abs>"` for deep Windows paths, prunes Git, and deletes empty `<branch>` folders).
 
 ### Step F — Weekly Demo Prep, Sanity Check & Releases
 - **Weekly Friday demo pack (`demo-pack`):** run on Thursday afternoon to review everything you shipped this week in one 15-minute dry-run grouped by user role (Entertainer / Organizer / Host / Dashboard / Customer), with clickable E2E screenshots, caveats, and a warning list of any cards with 0 E2E shots:
@@ -240,9 +249,9 @@ What `ship` does after you confirm `y`:
 
 Configured in `_workflow/projects.yaml`:
 - **`runtimes`:** `claude-max` (company default), `claude-pro` (`CLAUDE_CONFIG_DIR=~/.claude-personal`), `agy` (Google Antigravity), `opencode`.
-- **`mac_builder`:** `appxcaleair@192.168.40.13` with `customer-expo`, `reckn-host-app`, `888buyer-frontend` and `agent-device` installed globally.
+- **`mac_builder`:** `appxcaleair@192.168.40.13` with `customer-expo` (Metro `:8081`), `reckn-host-app` (Metro `:8082`), `888buyer-frontend` (Metro `:8083`) and `agent-device` installed globally.
   - If the Mac's LAN IP changes via DHCP (or if you switch to a **Tailscale** IP for remote work), update `mac_builder.host` in `_workflow/projects.yaml` (or pass `--host <ip>`).
-  - `run-card ios` & `e2e` automatically inject `/opt/homebrew/bin` into `PATH`, set `LANG=en_US.UTF-8`, rewrite GitHub HTTPS → SSH for `fetch`/`pull` (avoids macOS Keychain `-25308`), and unlock `login.keychain-db` interactively before `pnpm ios` (avoids `codesign errSecInternalComponent`).
+  - `run-card ios` & `e2e` automatically inject `/opt/homebrew/bin` into `PATH`, set `LANG=en_US.UTF-8`, rewrite GitHub HTTPS → SSH for `fetch`/`pull` (avoids macOS Keychain `-25308`), and unlock `login.keychain-db` interactively before `pnpm ios` (avoids `codesign errSecInternalComponent`). `e2e` also auto-syncs your Windows LAN IP into the remote repo's `.env` and clean-resets to `origin/<branch>`.
 - **Parallelism, push notifications & Discord Bot (`discord-bridge.ps1`):**
   - `run-card e2e` acquires a per-Simulator lock (`%TEMP%/run-card-sim-<device>.lock`) so parallel cards targeting the same Simulator queue cleanly, or pass `--device "iPhone 15 Pro"` to run two Simulators concurrently.
   - `run-card dev reckn --card <id> --port 8001` runs a second local Django backend on a custom port.
