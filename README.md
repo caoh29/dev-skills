@@ -25,6 +25,8 @@ Per card:   run-card go <id> --with-e2e      # OR step-by-step below:
                ↓
 Post-merge: smoke-check `dev` (on complex cards, verify integration with teammates' recent merges)
                ↓
+Demo prep:  run-card demo-pack --open                 # Thursday 15-min dry-run script + HTML E2E screenshot gallery by role
+               ↓
 Release:    run-card release-check --target staging   # Thursday night preflight (commits, migrations, env vars, mobile impact)
             deploy-reckn / deploy-888buyer / deploy-prod-nomina
             Production (biweekly / monthly / on client request) → manual QA
@@ -196,7 +198,14 @@ What `ship` does after you confirm `y`:
 4. Saves a shipped decision in Engram.
 5. Removes the card's worktrees and runs `git worktree prune` (or run `run-card clean 3746` anytime).
 
-### Step F — Post-Merge Sanity Check & Releases
+### Step F — Weekly Demo Prep, Sanity Check & Releases
+- **Weekly Friday demo pack (`demo-pack`):** run on Thursday afternoon to review everything you shipped this week in one 15-minute dry-run grouped by user role (Entertainer / Organizer / Host / Dashboard / Customer), with clickable E2E screenshots, caveats, and a warning list of any cards with 0 E2E shots:
+  ```powershell
+  run-card demo-pack --open                            # last 7 days for reckn -> state/reckn/demo-YYYY-MM-DD.{md,html} and open in browser
+  run-card demo-pack --since 2026-12-04 --open         # custom start date
+  run-card demo-pack --project nomina --open           # Mi Nómina weekly demo pack
+  run-card demo-pack --all-authors --max-shots 6       # include teammates' merged PRs & up to 6 screenshots/card
+  ```
 - **Post-merge on `dev`:** for complex or multi-repo cards, do a quick smoke check on merged `dev` to verify integration with teammates' recent merges.
 - **Release preflight (`release-check`):**
   ```powershell
