@@ -28,6 +28,7 @@ EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_SIMULATOR = "iPhone 16 Pro"
 DEFAULT_ODOO_STAGE = "In Review"
 METRO_PORT = 8081
+SCREENSHOT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 DISCORD_MESSAGE_LIMIT = 1950
 DISCORD_BOT_TIMEOUT_SEC = 5
 NOTIFY_WEBHOOK_TIMEOUT_SEC = 4

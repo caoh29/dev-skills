@@ -140,21 +140,23 @@ def build_fix_command(
 def build_e2e_command(
     runtime_name: str,
     runtime_cfg: dict[str, Any],
-    e2e_prompt: str,
+    prompt_file: Path,
     repo_dirs: list[tuple[str, Path]],
     interactive: bool,
     *,
     model: str | None = None,
     effort: str | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Build (argv, env_overrides) for an E2E QA agent with local card repos mounted."""
+    """Build (argv, env_overrides) for an E2E QA agent reading instructions from prompt_file."""
+    prompt_arg = f"Read and follow all instructions in {prompt_file}."
     return build_agent_argv(
         runtime_name=runtime_name,
         runtime_cfg=runtime_cfg,
-        prompt_arg=e2e_prompt,
+        prompt_arg=prompt_arg,
         primary_dir=REPO_ROOT,
         extra_dirs=[d for _, d in repo_dirs],
         interactive=interactive,
+        opencode_file=prompt_file,
         model=model,
         effort=effort,
         strict_runtime=False,

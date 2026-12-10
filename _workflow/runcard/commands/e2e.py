@@ -10,7 +10,7 @@ from typing import Any
 from runcard.adapters.mac_ssh import build_e2e_prep_cmd, build_metro_cmd, ssh_run
 from runcard.adapters.runtime import build_e2e_command
 from runcard.adapters.shell import run, stream
-from runcard.constants import CardError, METRO_PORT, REPO_ROOT
+from runcard.constants import CardError, METRO_PORT, REPO_ROOT, SCREENSHOT_EXTS
 from runcard.core.config import get_mac_builder_target, get_runtime_cfg
 from runcard.core.documents import extract_e2e_scenario
 from runcard.core.formatting import format_e2e_report
@@ -43,6 +43,7 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
     evidence_dir = batch_dir / "reports" / f"{args.card_id}-e2e"
     notes_path = batch_dir / "reports" / f"{args.card_id}-notes.md"
+    prompt_file = batch_dir / "reports" / f"{args.card_id}-e2e-prompt.md"
     qa_accounts_path = REPO_ROOT / "state" / project_key / "qa-accounts.local.md"
 
     prep_cmd = build_e2e_prep_cmd(args.card_id, remote_dir, branch, args.device)
@@ -62,7 +63,7 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     agent_argv, env_overrides = build_e2e_command(
         runtime_name,
         rt_cfg,
-        e2e_prompt,
+        prompt_file,
         repo_dirs,
         interactive=args.interactive,
         model=args.model,
@@ -73,6 +74,7 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if args.dry_run:
         if not args.skip_build:
             print(f"[dry-run] prep: ssh {ssh_target} {shlex.quote(prep_cmd)}")
+        print(f"[dry-run] prompt -> {prompt_file} ({len(e2e_prompt)} chars)")
         print(f"[dry-run] agent: {' '.join(shlex.quote(a) for a in agent_argv[:-1])} <e2e_prompt>")
         print(f"[dry-run] evidence -> {evidence_dir}")
         return 0
@@ -89,16 +91,34 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     print(f"[e2e] launching QA agent ({runtime_name}, mode={'interactive' if args.interactive else 'headless'})...")
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    prompt_file.write_text(e2e_prompt, encoding="utf-8")
     if args.interactive:
         proc = run(agent_argv, cwd=REPO_ROOT, env=env_overrides, check=False, capture=False)
         return proc.returncode
 
     rc_code, captured = stream(agent_argv, cwd=REPO_ROOT, env=env_overrides)
 
+    screenshots = sorted(
+        p.name for p in evidence_dir.iterdir() if p.is_file() and p.suffix.lower() in SCREENSHOT_EXTS
+    )
+    if screenshots:
+        print(f"[e2e] screenshots captured: {len(screenshots)} -> {evidence_dir}")
+    else:
+        print(f"[e2e] WARNING: 0 screenshots found in {evidence_dir}", file=sys.stderr)
+
     report_file = batch_dir / "reports" / f"{args.card_id}-e2e.md"
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(
-        format_e2e_report(args.card_id, repo_name, args.device, runtime_name, evidence_dir, captured),
+        format_e2e_report(
+            args.card_id,
+            repo_name,
+            args.device,
+            runtime_name,
+            evidence_dir,
+            captured,
+            screenshots=screenshots,
+        ),
         encoding="utf-8",
     )
     print(f"[e2e] report written to {report_file}")

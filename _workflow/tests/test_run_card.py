@@ -652,3 +652,46 @@ def test_e2e_mounts_card_and_backend_repos_and_disposable_fixture_policy(tmp_pat
             assert " -- <e2e_prompt>" in out
         else:
             assert " -p <e2e_prompt>" in out
+
+
+def test_e2e_writes_prompt_file_for_large_scenarios_and_embeds_screenshots(tmp_path):
+    from runcard.adapters.runtime import build_e2e_command
+    from runcard.core.formatting import format_e2e_report
+
+    prompt_file = tmp_path / "reports" / "3819-e2e-prompt.md"
+    huge_scenario = "1. Verify payout handshake\n" + ("x" * 40_000)
+    prompt = rc.build_e2e_prompt(
+        "3819",
+        "RECKN-3819-payout-handshake",
+        "reckn-host-app",
+        "appxcaleair@192.168.40.13",
+        "iPhone 16 Pro",
+        huge_scenario,
+        tmp_path / "reports" / "3819-e2e",
+        notes_path=tmp_path / "reports" / "3819-notes.md",
+    )
+    assert "MANDATORY screenshots for every executed step" in prompt
+    assert "Do NOT emit `E2E VERDICT: PASS` with 0 screenshots" in prompt
+
+    # Command argv only passes the short prompt-file pointer (never exceeds Windows CreateProcess 32KB limit).
+    argv, _ = build_e2e_command("agy", {"cmd": "agy"}, prompt_file, [], interactive=False)
+    assert sum(len(a) for a in argv) < 500
+    assert str(prompt_file) in argv[-1]
+
+    ev_dir = tmp_path / "reports" / "3819-e2e"
+    report_with_shots = format_e2e_report(
+        "3819",
+        "reckn-host-app",
+        "iPhone 16 Pro",
+        "agy",
+        ev_dir,
+        "E2E VERDICT: PASS",
+        screenshots=["01-login.png", "02-payout.png"],
+    )
+    assert "## Screenshots (2)" in report_with_shots
+    assert "![01-login.png](3819-e2e/01-login.png)" in report_with_shots
+    assert "![02-payout.png](3819-e2e/02-payout.png)" in report_with_shots
+
+    report_empty = format_e2e_report("3819", "reckn-host-app", "iPhone 16 Pro", "agy", ev_dir, "out", screenshots=[])
+    assert "## Screenshots (0)" in report_empty
+    assert "0 screenshots" in report_empty

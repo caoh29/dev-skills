@@ -45,13 +45,22 @@ def format_e2e_report(
     runtime_name: str,
     evidence_dir: Path,
     output_text: str,
+    screenshots: list[str] | None = None,
 ) -> str:
+    shots = screenshots or []
+    if shots:
+        gallery = "\n".join(f"- `{name}`\n\n  ![{name}]({evidence_dir.name}/{name})" for name in shots)
+    else:
+        gallery = "_Warning: 0 screenshots were found in the evidence directory._"
     return (
         f"# Card {card_id} E2E Report\n\n"
         f"- **Repo:** `{repo_name}`\n"
         f"- **Simulator:** `{device}`\n"
         f"- **Runtime:** `{runtime_name}`\n"
-        f"- **Evidence dir:** `{evidence_dir}`\n\n"
+        f"- **Evidence dir:** `{evidence_dir}`\n"
+        f"- **Screenshots:** {len(shots)}\n\n"
+        f"## Screenshots ({len(shots)})\n\n"
+        f"{gallery}\n\n"
         f"## Output\n\n```\n"
         f"{output_text.strip()}\n```\n"
     )
