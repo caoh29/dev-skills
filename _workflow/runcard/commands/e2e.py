@@ -23,7 +23,7 @@ from runcard.core.formatting import format_e2e_report
 from runcard.core.mobile import resolve_e2e_repo_dirs, resolve_ios_repos
 from runcard.core.prompts import build_e2e_prompt
 from runcard.core.resolver import resolve_card_branch_and_repos
-from runcard.core.verdict import parse_e2e_verdict
+from runcard.core.verdict import parse_e2e_review, parse_e2e_verdict
 
 
 def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
@@ -118,6 +118,12 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     else:
         print(f"[e2e] WARNING: 0 screenshots found in {evidence_dir}", file=sys.stderr)
 
+    review = parse_e2e_review(captured)
+    if review["follow_ups"]:
+        print(f"[e2e] suggested follow-ups ({len(review['follow_ups'])}): {'; '.join(review['follow_ups'])}")
+    if review["leftovers"]:
+        print(f"[e2e] QA leftovers ({len(review['leftovers'])}): {'; '.join(review['leftovers'])}")
+
     report_file = batch_dir / "reports" / f"{args.card_id}-e2e.md"
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(
@@ -129,6 +135,8 @@ def cmd_e2e_once(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             evidence_dir,
             captured,
             screenshots=screenshots,
+            follow_ups=review["follow_ups"],
+            leftovers=review["leftovers"],
         ),
         encoding="utf-8",
     )

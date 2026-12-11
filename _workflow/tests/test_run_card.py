@@ -695,3 +695,38 @@ def test_e2e_writes_prompt_file_for_large_scenarios_and_embeds_screenshots(tmp_p
     report_empty = format_e2e_report("3819", "reckn-host-app", "iPhone 16 Pro", "agy", ev_dir, "out", screenshots=[])
     assert "## Screenshots (0)" in report_empty
     assert "0 screenshots" in report_empty
+
+
+def test_parse_e2e_review_and_report_follow_ups_section(tmp_path):
+    from runcard.core.formatting import format_e2e_report
+    from runcard.core.verdict import parse_e2e_review
+
+    output = (
+        "Step 1 PASS\n"
+        "E2E VERDICT: PASS\n"
+        "FAILED STEP: none\n"
+        "FOLLOW-UPS: Card tap in My applications should open gig detail; Align COP suffix spacing\n"
+        "LEFTOVERS: QA event 3819-live on venue 110\n"
+    )
+    review = parse_e2e_review(output)
+    assert review["follow_ups"] == [
+        "Card tap in My applications should open gig detail",
+        "Align COP suffix spacing",
+    ]
+    assert review["leftovers"] == ["QA event 3819-live on venue 110"]
+    assert parse_e2e_review("FOLLOW-UPS: none\nLEFTOVERS: n/a\n") == {"follow_ups": [], "leftovers": []}
+
+    report = format_e2e_report(
+        "3819",
+        "reckn-host-app",
+        "iPhone 16 Pro",
+        "agy",
+        tmp_path / "3819-e2e",
+        output,
+        screenshots=["01-step.png"],
+        follow_ups=review["follow_ups"],
+        leftovers=review["leftovers"],
+    )
+    assert "## Post-E2E Review" in report
+    assert "- [ ] Card tap in My applications should open gig detail" in report
+    assert "- QA event 3819-live on venue 110" in report

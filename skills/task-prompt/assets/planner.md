@@ -53,6 +53,9 @@ repos. Write the `## E2E scenario` steps right under that heading:
 - Mobile UI: target the **Mac iOS Simulator (`iPhone 17 Pro`) with `agent-device`** via
   `run-card e2e <id>` (never "Android emulator"), name the QA roles from
   `state/<project>/qa-accounts.local.md` (no passwords), and cover each touched mobile app.
+- Coverage matrix: when the card touches payments, pricing, or currency, include both **USD (Stripe
+  test)** and **COP (Wompi sandbox)** steps; when it touches UI copy or formatting, include an
+  **EN ↔ ES** language check.
 - Backend-only: write a short API/test verification instead of leaving `## E2E scenario` empty.
 
 ## Done when

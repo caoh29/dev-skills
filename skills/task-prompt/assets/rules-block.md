@@ -68,17 +68,21 @@ Placeholders:
    - After approval, commit and push each slice so Camilo can test across repos.
    - Open a PR to `<pr_target>` **only with Camilo's OK**. One PR per repo; many commits is fine.
 6. **Secrets.** Never open, print or commit `.env` files, keys, service-account JSON, store
-   credentials or tokens. Check that a variable exists by name only.
+   credentials or tokens. Never tail or paste raw auth headers or DRF/JWT session tokens from
+   Metro or API logs into reports, notes, or transcripts. Check that a variable exists by name only.
 7. **Side effects.** Never run migrations or data changes against staging or production. Never
    create real charges, refunds, transfers, payouts, emails or pushes to real users.
-8. **Odoo.** Do not touch Odoo. At the end, give Camilo a short English chatter note he can paste
-   on the card. Findings go in the chatter, never in the description.
+8. **Odoo.** Do not touch Odoo. Never call `ask_followers()` or post public `mt_comment` /
+   `Discussions` comments that email clients automatically. At the end, give Camilo a short
+   English chatter note he can paste on the card. Findings go in the chatter, never in the description.
 9. **Ambiguity.** If a business rule is ambiguous, do not invent it. Ask Camilo, who checks with
    the client. Items under "Open" are not decided.
 10. **Language.** Code, comments, commits and PR text in English. New UI text goes through the
     app's translation catalogue when it has one (English and neutral Spanish), never hardcoded.
-11. **Stay within your card.** Work that belongs to another card goes in the decision record as a
-    note. Do not build it.
+11. **Stay within your card (scope cap).** Work that belongs to another card goes in the decision
+    record as a note. If QA or E2E uncovers more than 3 out-of-scope bugs or polish items, record
+    them under `FOLLOW-UPS` / `Notes for later` as candidates for new cards instead of expanding
+    the current branch. Do not build them here.
 
 ## Final report
 

@@ -6,6 +6,8 @@ from typing import Any
 from runcard.constants import (
     FAILING_CHECK_CONCLUSIONS,
     FAILED_STEP_RE,
+    FOLLOW_UPS_RE,
+    LEFTOVERS_RE,
     PENDING_CHECK_CONCLUSIONS,
     PENDING_CHECK_STATUSES,
     VERDICT_RE,
@@ -34,6 +36,24 @@ def parse_e2e_verdict(text: str) -> tuple[str, str]:
         failed_step = "" if val.lower() in ("none", "n/a", "-") else val
 
     return verdict, failed_step
+
+
+def _split_review_items(raw: str) -> list[str]:
+    val = raw.strip()
+    if not val or val.lower() in ("none", "n/a", "-"):
+        return []
+    return [part.strip(" -*") for part in val.split(";") if part.strip(" -*")]
+
+
+def parse_e2e_review(text: str) -> dict[str, list[str]]:
+    """Extract the last FOLLOW-UPS and LEFTOVERS lists from E2E output or notes."""
+    follow_ups: list[str] = []
+    leftovers: list[str] = []
+    for m in FOLLOW_UPS_RE.finditer(text or ""):
+        follow_ups = _split_review_items(m.group(1))
+    for m in LEFTOVERS_RE.finditer(text or ""):
+        leftovers = _split_review_items(m.group(1))
+    return {"follow_ups": follow_ups, "leftovers": leftovers}
 
 
 def decide_heal_action(

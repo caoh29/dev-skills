@@ -46,19 +46,31 @@ def format_e2e_report(
     evidence_dir: Path,
     output_text: str,
     screenshots: list[str] | None = None,
+    follow_ups: list[str] | None = None,
+    leftovers: list[str] | None = None,
 ) -> str:
     shots = screenshots or []
+    fups = follow_ups or []
+    lefts = leftovers or []
     if shots:
         gallery = "\n".join(f"- `{name}`\n\n  ![{name}]({evidence_dir.name}/{name})" for name in shots)
     else:
         gallery = "_Warning: 0 screenshots were found in the evidence directory._"
+    fup_block = "\n".join(f"- [ ] {item}" for item in fups) if fups else "_None._"
+    left_block = "\n".join(f"- {item}" for item in lefts) if lefts else "_None._"
     return (
         f"# Card {card_id} E2E Report\n\n"
         f"- **Repo:** `{repo_name}`\n"
         f"- **Simulator:** `{device}`\n"
         f"- **Runtime:** `{runtime_name}`\n"
         f"- **Evidence dir:** `{evidence_dir}`\n"
-        f"- **Screenshots:** {len(shots)}\n\n"
+        f"- **Screenshots:** {len(shots)}\n"
+        f"- **Suggested follow-ups:** {len(fups)}\n\n"
+        f"## Post-E2E Review\n\n"
+        f"### Suggested Follow-ups (manual approval only)\n\n"
+        f"{fup_block}\n\n"
+        f"### Leftover QA Data / Env Debt\n\n"
+        f"{left_block}\n\n"
         f"## Screenshots ({len(shots)})\n\n"
         f"{gallery}\n\n"
         f"## Output\n\n```\n"

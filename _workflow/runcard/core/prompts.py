@@ -79,7 +79,8 @@ def build_e2e_prompt(
     qa_line = (
         f"0. Staging QA test accounts & reusable QA entity mappings live locally at `{qa_accounts_path}` — read it first. "
         f"If Camilo confirms any reusable QA fact during this session (venue login, Colombian venue, display-name <-> email mapping, safe QA venue), "
-        f"update `{qa_accounts_path}` immediately so future runs never re-ask. NEVER print passwords in reports or screenshots.\n"
+        f"update `{qa_accounts_path}` immediately so future runs never re-ask. "
+        f"NEVER print passwords, auth headers, or session tokens from Metro/API logs in reports, notes, or screenshots.\n"
         if qa_accounts_path and qa_accounts_path.exists()
         else ""
     )
@@ -117,8 +118,10 @@ def build_e2e_prompt(
         f"   - Copy ALL captured screenshots from the Mac to `{evidence_dir}` via `scp {ssh_target}:{remote_tmp}/*.png \"{evidence_dir}/\"`.\n"
         f"   - Reference each screenshot filename next to its step in `{notes_path or 'your report'}`. Do NOT emit `E2E VERDICT: PASS` with 0 screenshots saved in `{evidence_dir}`.\n"
         f"5. Always finish with `agent-device close`.\n"
-        f"6. End your response (and your `{notes_path}` entry) with these exact two lines (never emit bare `FAIL`):\n"
+        f"6. End your response (and your `{notes_path}` entry) with these exact four lines (never emit bare `FAIL`):\n"
         f"   E2E VERDICT: PASS | FAIL_PRODUCT | FAIL_ENV | BLOCKED\n"
         f"   FAILED STEP: <step number/name, or none>\n"
-        f"   (Use FAIL_PRODUCT for confirmed code/UI bugs, FAIL_ENV for Metro/Redis/Simulator crashes, BLOCKED for unresolved business-rule ambiguities or missing external credentials/secrets.)\n"
+        f"   FOLLOW-UPS: <semicolon-separated out-of-scope bugs/polish to propose as new cards, or none>\n"
+        f"   LEFTOVERS: <remaining staging QA data/env debt to clean up, or none>\n"
+        f"   (Use FAIL_PRODUCT for confirmed code/UI bugs, FAIL_ENV for Metro/Redis/Simulator crashes, BLOCKED for unresolved business-rule ambiguities or missing external credentials/secrets. Never auto-create Odoo cards or email clients for follow-ups.)\n"
     )

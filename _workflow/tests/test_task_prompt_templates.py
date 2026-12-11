@@ -256,3 +256,8 @@ def test_templates_target_mac_ios_simulator_not_android_emulator():
     assert "qa-accounts.local.md" in rules
     assert "Mac iOS Simulator" in planner
     assert "run-card e2e <id>" in builder
+    assert "ask_followers()" in rules
+    assert "DRF/JWT session tokens" in rules
+    assert "FOLLOW-UPS" in rules
+    assert "COP (Wompi sandbox)" in planner
+    assert "EN ↔ ES" in planner
